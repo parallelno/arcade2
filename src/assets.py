@@ -98,40 +98,63 @@ def graphics():
         save(name, pack(raw, "-c"))
 
     actors = bytearray()
+    reference = bytearray()
+    frames = []
+    columns = {}
+    shapes = {}
+    names = {}
+
+    def group(name):
+        names[name] = len(frames)
 
     def frame(image, shift=0):
-        ink = Image.new("L", (24, 24), 16)
+        width = (image.width + shift + 7) // 8
+        ink = Image.new("L", (width * 8, image.height), 16)
         data = indexed(image)
         for y in range(image.height):
             for x in range(image.width):
                 if image.getpixel((x, y)) not in KEYS:
-                    ink.putpixel((x + shift, y + 24 - image.height), data.getpixel((x, y)))
+                    ink.putpixel((x + shift, y), data.getpixel((x, y)))
+        full = Image.new("L", (24, 24), 16)
+        full.paste(ink, (0, 24 - image.height))
+        reference.extend(full.tobytes())
         mask = ink.point(lambda p: 15 if p == 16 else 0)
-        for keep, bits in zip(planes(mask), planes(ink)):
-            actors.extend((keep, bits))
+        keep = bytes(planes(mask))
+        pattern = []
+        for x in range(width):
+            column = keep[x * image.height:(x + 1) * image.height]
+            # A partial byte always reads its specific mask from the stack.
+            kind = bytes(m if m in (0, 255) else 1 for m in column)
+            pattern.append(columns.setdefault(kind, f"col_{len(columns)}"))
+        shape = shapes.setdefault(tuple(pattern), f"shape_{len(shapes)}")
+        frames.append((0x8000 + len(actors), shape, width, image.height))
+        for m, bits in zip(keep, planes(ink)):
+            if m != 255:
+                actors.extend((m, bits))
 
     for source, row, xs in [(player, 24, [16, 40, 88, 112]), (patrol, 32, [160, 184])]:
+        if source is patrol:
+            group("SHELL")
         for mirror in (False, True):
             for x in xs:
                 pose = source.crop((x, row, x + 16, 48))
                 if mirror:
                     pose = pose.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-                for shift in range(0, 8, 2 if source is player else 4):
+                for shift in (0, 4):
                     frame(pose, shift)
+    group("FLIPPED")
     for shift in range(0, 8, 4):
         frame(patrol.crop((160, 56, 176, 72)), shift)
+    group("POW_FRAME")
     frame(tiles.crop((224, 16, 240, 32)))
-    for n in range(4):
+    group("DIGITS")
+    for n in range(10):
         frame(label(str(n), 1))
-    for message, color in [("CLEAR  SPACE", 5), ("LOST   SPACE", 9)]:
+    for message, color in [("CLEAR  SPACE", 5), ("LOST   SPACE", 9), ("NEXT   SPACE", 3)]:
+        group(message.split()[0])
         for i in range(0, 12, 3):
             frame(label(message[i:i + 3], color))
-    actors.extend(round(r / 255 * 7) | round(g / 255 * 7) << 3 | round(b / 255 * 3) << 6
-                  for r, g, b in COLORS)
-    save("ACTORS", actors)
-    actors = bytearray()
-    for n in range(4, 10):
-        frame(label(str(n), 1))
+    group("TILES")
     for x, y in [(32, 112), (32, 136), (144, 112)]:
         for offset in (0, 32, 64):
             bend = tiles.crop((x + offset, y, x + offset + 24, y + 16))
@@ -141,17 +164,60 @@ def graphics():
                     if bend.getpixel((i, j)) in KEYS:
                         bend.putpixel((i, j), (0, 0, 0))
             frame(bend)
+    group("CRAB")
     for y in (88, 112, 136):
         for x in (160, 184):
             for shift in (0, 4):
                 frame(patrol.crop((x, y, x + 16, y + 16)), shift)
+    group("COIN")
     for x in (256, 272, 288, 304):
         frame(tiles.crop((x, 40, x + 8, 56)))
-    for points in ("10", "800", "1UP"):
+    for name, points in [("TEN", "10"), ("EIGHT_HUNDRED", "800"), ("EXTRA_LIFE", "1UP")]:
+        group(name)
         frame(label(points, 14))
-    for i in range(0, 12, 3):
-        frame(label("NEXT   SPACE"[i:i + 3], 3))
-    save("EXTRA", actors)
+    actors.extend(round(r / 255 * 7) | round(g / 255 * 7) << 3 | round(b / 255 * 3) << 6
+                  for r, g, b in COLORS)
+    save("ACTORS", actors)
+    (OUT / "ACTORS.raw").write_bytes(reference)
+    header = [f"#define {name} {index}" for name, index in names.items()]
+    for field, index in (("widths", 2), ("heights", 3)):
+        values = ", ".join(str(f[index]) for f in frames)
+        header.append(f"static const u8 {field}[] = {{ {values} }};")
+    (OUT / "sprites.h").write_text("\n".join(header) + "\n", encoding="ascii")
+    emit_blitters(frames, shapes, columns)
+
+
+def emit_blitters(frames, shapes, columns):
+    """Share column routines across poses and all four planes."""
+    code = ["sprite_table:"]
+    for address, shape, _, _ in frames:
+        code.append(f"    .word {address}, {shape}")
+    for pattern, name in shapes.items():
+        plane = [*pattern, f"plane_{len(pattern)}"]
+        sequence = plane * 3 + list(pattern) + ["finish_blit"]
+        code.append(f"{name}: .word " + ", ".join(sequence))
+    for width in (1, 2, 3):
+        code.extend([f"plane_{width}:", "    mov a, h", f"    adi {32 - width}",
+                     "    mov h, a", "    jmp dispatch"])
+    for mask, name in columns.items():
+        code.append(name + ":")
+        active = mask.rstrip(b"\xff")
+        first = len(active) - len(active.lstrip(b"\xff"))
+        for i, m in enumerate(active):
+            if m != 255:
+                if i == first:
+                    # The IRQ repairs the last POP B word, never an unread word.
+                    code.append("    ei")
+                code.append("    pop b")
+                if m:
+                    code.extend(["    mov a, m", "    ana c", "    ora b", "    mov m, a"])
+                else:
+                    code.append("    mov m, b")
+            code.append("    inr l")
+        if active:
+            code.extend(["    mov a, l", f"    sui {len(active)}", "    mov l, a"])
+        code.extend(["    inr h", "    jmp dispatch"])
+    (OUT / "sprites.asm").write_text("\n".join(code) + "\n", encoding="ascii")
 
 
 def music():

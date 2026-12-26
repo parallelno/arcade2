@@ -52,8 +52,8 @@ Use a Vector 06C with a 256 KiB RAM disk, floppy boot firmware and AY sound.
 ## Implementation and tests
 
 [assets.py](src/assets.py) converts sheet crops to 16-color planar graphics,
-generates pre-shifted mask/ink pairs and packs the field and 14 AY register
-streams with classic ZX0. [main.asm](src/main.asm) boots via v6gel, loads six
+generates shared 8080 column routines and packs the fields and 14 AY register
+streams with classic ZX0. [main.asm](src/main.asm) boots via v6gel, loads five
 files and starts interrupt-driven music. Compressed rooms stay in main RAM
 for transitions without further disk reads. RAM-disk allocation:
 
@@ -61,19 +61,27 @@ for transitions without further disk reads. RAM-disk allocation:
 | --- | --- |
 | 0 | Clean 32 KiB playfield |
 | 1 | Composited 32 KiB back buffer |
-| 2 | AY decoder workspace, score at `$8EE0`, extra frames at `$A000` |
-| 3 | Masked frames and palette |
+| 2 | AY decoder workspace and score at `$8EE0` |
+| 3 | Packed mask/ink pairs for both horizontal shifts and the palette |
 
 [game.c](src/game.c) runs physics every two 50 Hz interrupts (100 pixels per
-second walking), independently of rendering. Each bend shows three poses
-and can strike each enemy once. Old rectangles are restored from bank 0;
-all overlapping objects are drawn in bank 1 before the 24x24 blits to
-VRAM. Only changed HUD digits are redrawn. Bumps, kicks, pickups and damage
-use timer sound effects alongside AY music.
+second walking). The main loop samples the IRQ counter and catches up on
+elapsed ticks without waiting for another interrupt before blitting. Each
+bend shows three poses and can strike each enemy once. Bumps, kicks, pickups
+and damage use timer sound effects alongside AY music.
+
+Only changed sprite rectangles are restored from bank 0. A conservative
+overlap check redraws affected foreground layers in bank 1. Overlapping
+old and new positions share one VRAM blit. The stack routines copy byte
+columns in row pairs: coins use 8x16, enemies 16x16 and the player 16x24,
+with an extra column for a four-pixel shift. HUD digits use 8x8. Generated
+code skips transparent bytes, stores opaque bytes directly and masks only
+partial bytes. The uncompressed sprite reference is used only by tests.
 
 `.\make.cmd test` runs [test.py](src/test.py) against the boot firmware and
 FDD in headless v6emul. It sends keyboard presses and releases over loopback
-IPC without patching game state. It checks the disk load, RAM banks, VRAM,
+IPC without patching game state. It checks the disk load, RAM banks, VRAM
+against an independent pixel-by-pixel composition,
 walking speed, bend and restoration pixels, POW, kicks, score, coin pickup,
 bonus timeout, crab hits, all six phases, restart, life loss and decoded AY
 streams. Screenshots include `build\bend.png`, `build\bonus.png`,

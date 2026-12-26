@@ -9,8 +9,8 @@ FLAGS := -D STACK_MAIN_PROGRAM_ADDR=0x7ffe -f obj
 CLANG := $(TOOLS)/v6clang/bin/clang.exe
 TARGET := -target i8080-unknown-v6clang
 ENGINE := $(wildcard $(GEL)/*.asm $(GEL)/*/*.asm $(GEL)/*/*/*.asm)
-ASSETS := build/FIELD.BIN build/BONUS.BIN build/GOLD.BIN build/ACTORS.BIN build/EXTRA.BIN build/MUSIC.BIN
-RAW := build/FIELD.raw build/BONUS.raw build/GOLD.raw build/MUSIC.raw
+ASSETS := build/FIELD.BIN build/BONUS.BIN build/GOLD.BIN build/ACTORS.BIN build/MUSIC.BIN
+RAW := build/FIELD.raw build/BONUS.raw build/GOLD.raw build/MUSIC.raw build/ACTORS.raw
 
 .DELETE_ON_ERROR:
 .PHONY: all test run
@@ -19,7 +19,7 @@ all: build/arcade.fdd build/arcade.map
 build:
 	"$(PYTHON)" -c "from pathlib import Path; Path('build').mkdir(exist_ok=True)"
 
-$(ASSETS) $(RAW) &: src/assets.py $(TOOLS)/zx0/salvador.exe \
+$(ASSETS) $(RAW) build/sprites.asm build/sprites.h &: src/assets.py $(TOOLS)/zx0/salvador.exe \
     refs/Playable\ Characters.png refs/Enemies\ -\ Enemies\ &\ Hazards.png \
     refs/Miscellaneous\ -\ Tilesets.png \
     refs/Miscellaneous\ -\ Fields,\ Intermissions\ and\ HUD\ Elements.png | build
@@ -28,11 +28,11 @@ $(ASSETS) $(RAW) &: src/assets.py $(TOOLS)/zx0/salvador.exe \
 build/v6.o: Makefile $(ASM) $(ENGINE) | build
 	"$(ASM)" "$(GEL)/v6.asm" -I "$(GEL)" $(FLAGS) -D V6_FDD=1 -D V6_CONTROLS=1 -D V6_MUSIC=1 -D V6_INTERRUPTIONS=1 -D V6_CHARS=1 -D V6_HERO=0 -D V6_ROOMS=0 -D V6_VFX=0 -o build\v6.o
 
-build/main.o: src/main.asm Makefile $(ASM) $(ENGINE) $(ASSETS) | build
+build/main.o: src/main.asm Makefile $(ASM) $(ENGINE) $(ASSETS) build/sprites.asm | build
 	"$(ASM)" src\main.asm -I "$(GEL)" $(FLAGS) -o build\main.o
 
-build/game.o: src/game.c Makefile $(CLANG) | build
-	"$(CLANG)" $(TARGET) -ffreestanding -Os -fno-inline-functions -Wall -Wextra -Werror -c src\game.c -o build\game.o
+build/game.o: src/game.c build/sprites.h Makefile $(CLANG) | build
+	"$(CLANG)" $(TARGET) -I. -ffreestanding -Os -fno-inline-functions -Wall -Wextra -Werror -c src\game.c -o build\game.o
 
 build/arcade.rom build/arcade.map &: build/main.o build/game.o build/v6.o
 	"$(CLANG)" $(TARGET) -nostdlib build\main.o build\game.o build\v6.o -Wl,-Map,build\arcade.map -o build\arcade.rom

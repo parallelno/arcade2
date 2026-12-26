@@ -51,8 +51,15 @@ def check(sock, stream):
             s: list(memory(SYMBOLS[s], 3)) for s in ("enemy_x", "enemy_y", "flipped", "gone")}
 
     def frame():
-        until("ready", 0)
-        until("ready", 1)
+        # A render can finish and the next update start within one video scan.
+        until("render_id", (value("render_id") + 1) & 255)
+
+    def wait_state(name, target):
+        for _ in range(100):
+            if value(name) == target:
+                return
+            frame()
+        raise AssertionError((name, target, state()))
 
     def walk(x):
         right = x > value("player_x")
@@ -75,8 +82,7 @@ def check(sock, stream):
         assert not value("grounded"), state()
 
     def land(y):
-        until("grounded", 1)
-        until("ready", 1)
+        wait_state("grounded", 1)
         assert value("height") == y, state()
 
     def points():
@@ -99,9 +105,16 @@ def check(sock, stream):
         elapsed = (value("game_updates_required") - clock) % 256
         # 4 pixels per two 50 Hz interrupts, within one render of latency.
         assert abs(value("player_x") - x - 2 * elapsed) <= 16, (elapsed, state())
+        if value("phase") == 5:
+            # POW only reaches grounded crabs; wait for both drops to finish.
+            for _ in range(30):
+                if memory(SYMBOLS["enemy_y"] + 1, 2) == bytes([80, 128]):
+                    break
+                frame()
+            else:
+                raise AssertionError(state())
         jump(UP)
-        until("power", 0)
-        until("ready", 1)
+        wait_state("power", 0)
         assert all(memory(SYMBOLS["flipped"], 3)), state()
         walk(40)
         land(80)
@@ -109,9 +122,8 @@ def check(sock, stream):
             assert value("remaining") == 2 and points() == 810, state()
         if value("phase") in (3, 5):
             key(LEFT, True)
-            until("remaining", 1)
+            wait_state("remaining", 1)
             key(LEFT, False)
-            until("ready", 1)
             if value("phase") == 3:
                 walk(204)
         elif value("phase") != 1:
@@ -133,16 +145,43 @@ def check(sock, stream):
         walk(184)
         if value("remaining"):
             key(RIGHT, True)
-            until("remaining", 0)
+            wait_state("remaining", 0)
             key(RIGHT, False)
             until("ready", 1)
         assert value("lives") == 3, state()
 
     def capture(name):
-        until("ready", 1)
+        for _ in range(500):
+            if value("ready"):
+                break
+            request(50, haltExit=False, maxFrames=0, maxCycles=2000)
+        else:
+            raise AssertionError(("blit timeout", state()))
         field = ("FIELD", "BONUS", "GOLD")[value("room")]
-        assert memory(0x58000, 32768) == (BUILD / (field + ".raw")).read_bytes()
-        assert memory(0x68000, 32768) == memory(0x8000, 32768), "incomplete blit"
+        expected = bytearray((BUILD / (field + ".raw")).read_bytes())
+        assert memory(0x58000, 32768) == expected
+        screen = memory(0x8000, 32768)
+        assert memory(0x68000, 32768) == screen, ("incomplete blit", name, state())
+        # Recompose from uncompressed pixels, independent of masks and dirty regions.
+        sprites = (BUILD / "ACTORS.raw").read_bytes()
+        positions = struct.unpack("<20H", memory(SYMBOLS["old"], 40))
+        poses = memory(SYMBOLS["previous"], len(positions))
+        for addr, pose in zip(positions, poses):
+            if not addr:
+                continue
+            pixels = sprites[pose * 576:(pose + 1) * 576]
+            for index, color in enumerate(pixels):
+                if color == 16:
+                    continue
+                y, x = divmod(index, 24)
+                offset = addr - 0x8000 + (x // 8) * 256 + 23 - y
+                bit = 128 >> (x % 8)
+                for plane in (8, 4, 2, 1):
+                    expected[offset] = (expected[offset] & ~bit) | (bit if color & plane else 0)
+                    offset += 8192
+        for column in range(0, 32768, 256):
+            # The HUD is rendered separately above the sprite area.
+            assert screen[column:column + 232] == expected[column:column + 232], (name, column)
         run(1)
         raw = request(-3)
         image = Image.frombytes("RGBA", (raw["width"], raw["height"]), raw["pixels"])
@@ -168,21 +207,21 @@ def check(sock, stream):
     until("ready", 1, 1200)
     capture("start")
     flat = strip()
-    for name, addr in [("ACTORS", 0x88000), ("EXTRA", 0x7A000), ("MUSIC", 0x78EE0)]:
+    for name, addr in [("ACTORS", 0x88000), ("MUSIC", 0x78EE0)]:
         blob = (BUILD / (name + ".BIN")).read_bytes()
         assert memory(addr, len(blob)) == blob, name
 
     jump()
-    until("bend", 3)
-    until("ready", 1)
+    capture("jump")
+    wait_state("bend", 3)
     assert value("flipped") and points() == 10 and value("height") <= 52
     frame()
     assert value("bend") == 2
     capture("bend")
     assert strip() != flat
     land(32)
-    until("bend", 0)
-    until("ready", 1)
+    wait_state("bend", 0)
+    capture("restored")
     assert strip() == flat
     sweep()
     assert points() >= 2410
@@ -194,13 +233,24 @@ def check(sock, stream):
         sweep()
         assert points() >= before + 2400
     advance(4)
+    clock = value("game_updates_required")
     capture("bonus")
     before = points()
     walk(184)
     assert value("remaining") == 6 and points() == before + 1600
-    run(900)
+    # The stack blitter masks IRQs briefly. Count serviced ticks, not scans.
+    now = value("game_updates_required")
+    elapsed = (now - clock) & 255
+    clock = now
+    while elapsed < 990:
+        run(min(200, 990 - elapsed))
+        now = value("game_updates_required")
+        delta = (now - clock) & 255
+        assert delta, "IRQ clock stalled"
+        elapsed += delta
+        clock = now
     assert value("seconds") == 1 and value("remaining") == 6
-    until("remaining", 0, 50)
+    until("remaining", 0, 20)
     assert not value("seconds") and value("lives") == 3
     advance(5)
     capture("crab")
@@ -208,12 +258,10 @@ def check(sock, stream):
     jump()
     land(32)
     assert value("angry") and not value("flipped")
+    wait_state("bounce", 0)
     jump()
     land(32)
     assert value("flipped") and points() == before + 1620
-    # Let the other crabs finish dropping onto the lower platforms.
-    for _ in range(3):
-        frame()
     sweep()
     advance(6)
     sweep()

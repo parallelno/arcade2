@@ -1,4 +1,4 @@
-.global main, wait_frame, restore, blit, draw_actor
+.global main, restore, blit, draw_actor
 .global load_room, bump_sound, coin_sound, kick_sound, hurt_sound
 .include "common/v6_consts.asm"
 .include "common/v6_macros.asm"
@@ -8,11 +8,10 @@
 FIELD_LEN .filesize "build/FIELD.BIN"
 BONUS_LEN .filesize "build/BONUS.BIN"
 GOLD_LEN .filesize "build/GOLD.BIN"
-EXTRA_LEN .filesize "build/EXTRA.BIN"
 ACTORS_LEN .filesize "build/ACTORS.BIN"
 MUSIC_LEN .filesize "build/MUSIC.BIN"
 WORK = RAM_DISK_M_BACKBUFF | RAM_DISK_M_8F
-.if EXTRA_LEN > 0x6000 || ACTORS_LEN > 0x8000 || MUSIC_LEN + 0x8ee0 > 0xa000
+.if ACTORS_LEN > 0x8000 || MUSIC_LEN + 0x8ee0 > 0x10000
     .error "asset exceeds RAM-disk window"
 .endif
 
@@ -23,7 +22,7 @@ main:
             hlt
             call v6_sfx_player_init
             lxi h, files
-            mvi e, 6
+            mvi e, 5
             call fdd_load_files
             jc disk_error
             CALL_RAM_DISK_FUNC(v6_gc_init_song, RAM_DISK_MUSIC, true)
@@ -72,21 +71,41 @@ copy_room:
             lxi b, 0x8000
             jmp mem_copy_from_ram_disk
 
-wait_frame:
-            hlt
-            ret
-
 restore:
             mvi a, RAM_DISK_S_BACKBUFF2 | WORK
             jmp copy_rect
 blit:
             mvi a, RAM_DISK_S_BACKBUFF
 copy_rect:
-            di
             xchg
+            sta copy_bank + 1
+            ; Enter the unrolled tail at five bytes per remaining row pair.
+            lda rows
+            sta row_reset + 1
+            rrc
+            mov b, a
+            add a
+            add a
+            add b
+            cma
+            inr a
+            mov c, a
+            mvi b, 255
+            lxi h, copy_end + 5
+            dad b
+            shld copy_tail + 1
+            lda columns
+            sta copy_plane + 1
+            mov b, a
+            mvi a, 32
+            sub b
+            sta plane_step + 1
             lxi h, 0
             dad sp
             shld restore_stack + 1
+copy_bank:
+            mvi a, 0
+            di
             RAM_DISK_ON_BANK()
             xchg
             mvi d, 4
@@ -97,81 +116,76 @@ copy_column:
             di
             sphl
             ei
-            .loop 12
+            pop b
+            mov m, c
+            inr l
+            mov m, b
+            inr l
+copy_tail:
+            jmp 0
+            .loop 23
                 pop b
                 mov m, c
                 inr l
                 mov m, b
                 inr l
             .endloop
+copy_end:
             mov a, l
-            sui 24
+row_reset:
+            sui 0
             mov l, a
             inr h
             dcr e
             jnz copy_column
             mov a, h
-            adi 29
+plane_step:
+            adi 0
             mov h, a
             dcr d
             jnz copy_plane
             jmp finish_blit
 
 draw_actor:
-            xchg
-            ; 24x24, four planes, mask + ink = 576 bytes per frame.
+            push h
             lda sprite_index
-            mvi b, 0x80
-            mvi c, RAM_DISK_S3 | WORK
-            cpi 55
-            jc frame_offset
-            sui 55
-            mvi b, 0xa0
-            mvi c, RAM_DISK_S2 | WORK
-frame_offset:
             mov l, a
             mvi h, 0
-            .loop 6
-                dad h
-            .endloop
-            add a
-            add h
-            add b
-            mov h, a
-            di
-            shld sprite_sp + 1
+            dad h
+            dad h
+            lxi d, sprite_table
+            dad d
+            mov a, m
+            sta sprite_sp + 1
+            inx h
+            mov a, m
+            sta sprite_sp + 2
+            inx h
+            mov e, m
+            inx h
+            mov d, m
+            pop b
             lxi h, 0
             dad sp
             shld restore_stack + 1
-            mov a, c
+            mov h, b
+            mov l, c
+            mvi a, RAM_DISK_S3 | WORK
+            di
             RAM_DISK_ON_BANK()
 sprite_sp:
             lxi sp, 0
-            xchg
-            mvi d, 4
-draw_plane:
-            mvi e, 3
-draw_column:
-            ei
-            .loop 24
-                pop b
-                mov a, m
-                ana c
-                ora b
-                mov m, a
-                inr l
-            .endloop
-            mov a, l
-            sui 24
-            mov l, a
-            inr h
-            dcr e
-            jnz draw_column
-            mov a, h
-            adi 29
-            mov h, a
-            dcr d
-            jnz draw_plane
+; DE walks column addresses. Leave BC intact for v6gel IRQ stack repair.
+dispatch:
+            ldax d
+            sta column_jump + 1
+            inx d
+            ldax d
+            sta column_jump + 2
+            inx d
+column_jump:
+            jmp 0
+.include "build/sprites.asm"
 finish_blit:
             di
 restore_stack:
@@ -195,11 +209,9 @@ actors_name: .text "ACTORS  BIN"
 field_name:  .text "FIELD   BIN"
 bonus_name:  .text "BONUS   BIN"
 gold_name:   .text "GOLD    BIN"
-extra_name:  .text "EXTRA   BIN"
 files:
             FDD_LOAD_PARAMS(music_name, RAM_DISK_S2, _gc_song_data, MUSIC_LEN)
             FDD_LOAD_PARAMS(actors_name, RAM_DISK_S3, 0x8000, ACTORS_LEN)
-            FDD_LOAD_PARAMS(extra_name, RAM_DISK_S2, 0xa000, EXTRA_LEN)
             FDD_LOAD_PARAMS(field_name, RAM_DISK_OFF_CMD, field_data, FIELD_LEN)
             FDD_LOAD_PARAMS(bonus_name, RAM_DISK_OFF_CMD, bonus_data, BONUS_LEN)
             FDD_LOAD_PARAMS(gold_name, RAM_DISK_OFF_CMD, gold_data, GOLD_LEN)

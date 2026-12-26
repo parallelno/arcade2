@@ -1,14 +1,13 @@
 typedef unsigned char u8;
 typedef unsigned short u16;
+#include "build/sprites.h"
 
 extern volatile u8 v6_action_code, game_updates_required;
-extern void wait_frame(void), restore(u16), draw_actor(u16), blit(u16), load_room(u8);
+extern void restore(u16), draw_actor(u16), blit(u16), load_room(u8);
 extern void bump_sound(void), coin_sound(void), kick_sound(void), hurt_sound(void);
 enum { RIGHT = 1, LEFT = 2, JUMP = 4 | 16 | 32 };
 enum { BEND, BLOCK, FIRST, COINS = FIRST + 3, HERO = COINS + 8, KICK, EFFECT, MESSAGE,
        SLOTS = MESSAGE + 4 };
-enum { POW_FRAME = 42, DIGITS, CLEAR = 47, LOST = 51, FOUR = 55, TILES = 61,
-       CRAB = 70, COIN = 82, TEN = 86, EIGHT_HUNDRED, EXTRA_LIFE, NEXT };
 enum { BONUS = 4, FINAL = 6 };
 static const u8 platforms[] = {80, 120, 128, 176};
 static const u8 bonus_x[] = {72, 184, 40, 208, 88, 160, 64, 184};
@@ -16,7 +15,7 @@ static const u8 bonus_y[] = {32, 32, 80, 80, 128, 128, 176, 176};
 static const u8 arc[] = {0, 9, 15, 19, 20, 19, 15, 9};
 static const u8 wave[] = {0, 0, 2, 1};
 
-u8 sprite_index, ready, player_x, height, grounded, lives, remaining, power;
+u8 sprite_index, ready, render_id, player_x, height, grounded, lives, remaining, power;
 u8 phase, room, seconds, score[6], tick, facing, jump;
 u8 enemy_x[3], enemy_y[3], flipped[3], gone[3], angry[3];
 u8 bend, bend_x, bend_y, coins[8], coin_x, coin_y;
@@ -27,6 +26,8 @@ static u8 kick_x, kick_y, kick_pose, kick_left;
 static signed char kick_speed;
 static signed char speed;
 static u16 old[SLOTS], next[SLOTS];
+static u8 previous[SLOTS], poses[SLOTS];
+u8 columns, rows;
 static u8 displayed[32];
 
 static void spawn(void) {
@@ -87,17 +88,92 @@ static void award(u8 frame, u8 x, u8 y) {
 
 static void place(u8 slot, u8 x, u8 y, u8 frame) {
     next[slot] = ((u16)(128 + (x >> 3)) << 8) | y;
-    sprite_index = frame;
-    draw_actor(next[slot]);
+    poses[slot] = frame;
 }
 
 static void digit(u8 column, u8 n) {
     if (displayed[column] == n) return;
     displayed[column] = n;
     u16 address = ((u16)(128 + column) << 8) | 232;
-    sprite_index = n < 4 ? DIGITS + n : FOUR + n - 4;
+    sprite_index = DIGITS + n;
     draw_actor(address);
+    columns = 1;
+    rows = 8;
     blit(address);
+}
+
+// Conservative 32-pixel bands for up to 24 pixels starting in each byte.
+static const u8 bands[] = {
+    1,3,3,3, 2,6,6,6, 4,12,12,12, 8,24,24,24,
+    16,48,48,48, 32,96,96,96, 64,192,192,192, 128,128,128,128
+};
+static u8 damage_x, damage_y;
+
+static u8 span(u8 a, u8 w, u8 b, u8 size) {
+    if (a + w <= b || b + size <= a) return 0;
+    u8 end = a + w > b + size ? a + w : b + size;
+    return end - (a < b ? a : b);
+}
+
+static void copy_sprite(u16 address, u8 pose) {
+    columns = widths[pose];
+    rows = heights[pose];
+    blit(address);
+}
+
+static void present(u8 i) {
+    u16 a = old[i], b = next[i];
+    if (a && b) {
+        columns = span(a >> 8, widths[previous[i]], b >> 8, widths[poses[i]]);
+        if (columns) {
+            rows = span(a, heights[previous[i]], b, heights[poses[i]]);
+            if (rows) {
+                rows += rows & 1;
+                u16 left = (a < b ? a : b) & 0xff00;
+                u8 bottom = (u8)a < (u8)b ? (u8)a : (u8)b;
+                blit(left | bottom);
+                return;
+            }
+        }
+    }
+    if (a) copy_sprite(a, previous[i]);
+    if (b) copy_sprite(b, poses[i]);
+}
+
+static void compose(void) {
+    static u8 changed[SLOTS];
+    u8 i, count = 0;
+    damage_x = damage_y = 0;
+    for (i = 0; i < SLOTS; ++i) {
+        u16 a = old[i];
+        if (a == next[i] && (!a || previous[i] == poses[i])) continue;
+        changed[count++] = i;
+        if (!a) continue;
+        columns = widths[previous[i]];
+        rows = heights[previous[i]];
+        restore(a);
+        damage_x |= bands[(a >> 8) & 31];
+        damage_y |= bands[(u8)a >> 3];
+    }
+    if (!count) return;
+    // Redrawing a lower layer can cover a stationary foreground sprite.
+    for (i = 0; i < SLOTS; ++i) {
+        u16 b = next[i];
+        if (!b) continue;
+        u8 x = bands[(b >> 8) & 31], y = bands[(u8)b >> 3];
+        if (old[i] == b && previous[i] == poses[i] &&
+            (!(damage_x & x) || !(damage_y & y))) continue;
+        sprite_index = poses[i];
+        draw_actor(b);
+        damage_x |= x;
+        damage_y |= y;
+    }
+    while (count) {
+        i = changed[--count];
+        present(i);
+        old[i] = next[i];
+        previous[i] = poses[i];
+    }
 }
 
 static u8 crab(u8 i) {
@@ -107,10 +183,8 @@ static u8 crab(u8 i) {
 static void render(void) {
     u8 i;
     ready = 0;
-    for (i = 0; i < SLOTS; ++i) {
-        if (old[i]) restore(old[i]);
-        next[i] = 0;
-    }
+    ++render_id;
+    for (i = 0; i < SLOTS; ++i) next[i] = 0;
     if (bend) place(BEND, bend_x, bend_y - 8, TILES + room * 3 + wave[bend]);
     if (power) place(BLOCK, 120, 72, POW_FRAME);
     u8 spin = COIN + (((tick >> 1) + 2) & 3);
@@ -122,27 +196,22 @@ static void render(void) {
         if (remaining && kick_y) place(KICK, kick_x, kick_y, kick_pose + ((kick_x >> 2) & 1));
         for (i = 0; i < 3; ++i) {
             if (gone[i]) continue;
-            u8 pose = flipped[i] ? 40 : (backwards[i] ? 32 : 36) + ((tick >> 1) & 2);
+            u8 pose = flipped[i] ? FLIPPED : (backwards[i] ? SHELL : SHELL + 4) + ((tick >> 1) & 2);
             if (crab(i))
                 pose = CRAB + (flipped[i] ? 8 : angry[i] ? 4 : 0) + ((tick >> 1) & 2);
             place(FIRST + i, enemy_x[i], enemy_y[i] + arc[bounce[i]],
                   pose + ((enemy_x[i] >> 2) & 1));
         }
     }
-    u8 pose = !grounded ? 12 : walk ? (tick & 4 ? 4 : 8) : 0;
-    if (!(shield & 2)) place(HERO, player_x, height, facing + pose + ((player_x >> 1) & 3));
+    u8 pose = !grounded ? 6 : walk ? (tick & 4 ? 2 : 4) : 0;
+    if (!(shield & 2)) place(HERO, player_x, height, facing + pose + ((player_x >> 2) & 1));
     if (popup) place(EFFECT, effect_x, effect_y + 12 - popup, effect_frame);
     if (!remaining || !lives) {
         u8 message = !lives ? LOST : phase == FINAL ? CLEAR : NEXT;
         for (i = 0; i < 4; ++i)
             place(MESSAGE + i, 80 + i * 24, 208, message + i);
     }
-    wait_frame();
-    for (i = 0; i < SLOTS; ++i) {
-        if (old[i] && old[i] != next[i]) blit(old[i]);
-        if (next[i]) blit(next[i]);
-        old[i] = next[i];
-    }
+    compose();
     if (dirty) {
         for (i = 0; i < 6; ++i) digit(3 + i, score[i]);
         digit(18, phase);
@@ -196,7 +265,7 @@ static void deform(u8 y) {
 static void move(u8 keys) {
     walk = keys & (LEFT | RIGHT);
     if (keys & LEFT) {
-        facing = 16;
+        facing = 8;
         player_x = player_x ? player_x - 4 : 232;
     } else if (keys & RIGHT) {
         facing = 0;
@@ -289,7 +358,7 @@ static void patrols(void) {
             kick_x = enemy_x[i];
             kick_y = enemy_y[i];
             kick_left = facing;
-            kick_pose = crab(i) ? CRAB + 8 : 40;
+            kick_pose = crab(i) ? CRAB + 8 : FLIPPED;
             kick_speed = 6;
             kick_sound();
             award(EIGHT_HUNDRED, enemy_x[i], enemy_y[i] + 16);
@@ -348,8 +417,8 @@ void play(void) {
     for (;;) {
         if (!remaining || !lives) {
             if (phase) {
-                while (v6_action_code & JUMP) wait_frame();
-                while (!(v6_action_code & JUMP)) wait_frame();
+                while (v6_action_code & JUMP) {}
+                while (!(v6_action_code & JUMP)) {}
             }
             held = v6_action_code & JUMP;
             start_phase();
@@ -357,8 +426,8 @@ void play(void) {
             clock = game_updates_required;
         }
         // Advance physics at 25 Hz even when a busy blit spans several IRQs.
-        do wait_frame(); while ((u8)(game_updates_required - clock) < 2);
         u8 now = game_updates_required;
+        if ((u8)(now - clock) < 2) continue;
         u8 keys = v6_action_code;
         // Show every deformation pose, even when several physics steps are due.
         if (bend) --bend;
