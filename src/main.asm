@@ -1,4 +1,4 @@
-.global main, restore, blit, draw_actor
+.global main, restore, blit, draw_actor, compose
 .global load_room, bump_sound, coin_sound, kick_sound, hurt_sound
 .include "common/v6_consts.asm"
 .include "common/v6_macros.asm"
@@ -17,17 +17,84 @@ WORK = RAM_DISK_M_BACKBUFF | RAM_DISK_M_8F
 
 main:
             lxi sp, 0x7e00
+            call loading_bar
             mvi a, PALETTE_UPD_REQ_YES
             sta v6_palette_update_request
             hlt
             call v6_sfx_player_init
             lxi h, files
+            mvi d, 0x86
             mvi e, 5
-            call fdd_load_files
+load_resource:
+            push d
+            push h
+            call fdd_load
             jc disk_error
+            pop h
+            lxi b, actors_file - files
+            dad b
+            pop d
+            push h
+            mov h, d
+            mvi b, 4
+            mvi a, 255
+            mov c, a
+            call bar_columns
+            mov d, h
+            pop h
+            dcr e
+            jnz load_resource
             CALL_RAM_DISK_FUNC(v6_gc_init_song, RAM_DISK_MUSIC, true)
             CALL_RAM_DISK_FUNC(v6_gc_start, RAM_DISK_MUSIC)
             jmp play
+
+; Use only the high bitplane, independent of the firmware's other planes.
+loading_bar:
+            lxi h, 0x8000
+            xra a
+clear_loading_plane:
+            .loop 16
+                mov m, a
+                inr l
+            .endloop
+            jnz clear_loading_plane
+            inr h
+            mov a, h
+            cpi 0xa0
+            mvi a, 0
+            jnz clear_loading_plane
+            lxi h, v6_palette + 8
+            mvi b, 8
+bar_palette:
+            mvi m, 255
+            inx h
+            dcr b
+            jnz bar_palette
+            mvi h, 0x85
+            mvi b, 1
+            mvi a, 1
+            mov c, a
+            call bar_columns
+            mvi b, 20
+            mvi c, 255
+            xra a
+            call bar_columns
+            mvi b, 1
+            mvi a, 128
+            mov c, a
+bar_columns:
+            mvi l, 123
+            mov m, c
+            .loop 8
+                inr l
+                mov m, a
+            .endloop
+            inr l
+            mov m, c
+            inr h
+            dcr b
+            jnz bar_columns
+            ret
 
 load_room:
             lxi d, field_data
@@ -70,6 +137,8 @@ copy_room:
             lxi d, SCR_BUFF0_ADDR
             lxi b, 0x8000
             jmp mem_copy_from_ram_disk
+
+.include "src/compose.asm"
 
 restore:
             mvi a, RAM_DISK_S_BACKBUFF2 | WORK
@@ -211,6 +280,7 @@ bonus_name:  .text "BONUS   BIN"
 gold_name:   .text "GOLD    BIN"
 files:
             FDD_LOAD_PARAMS(music_name, RAM_DISK_S2, _gc_song_data, MUSIC_LEN)
+actors_file:
             FDD_LOAD_PARAMS(actors_name, RAM_DISK_S3, 0x8000, ACTORS_LEN)
             FDD_LOAD_PARAMS(field_name, RAM_DISK_OFF_CMD, field_data, FIELD_LEN)
             FDD_LOAD_PARAMS(bonus_name, RAM_DISK_OFF_CMD, bonus_data, BONUS_LEN)

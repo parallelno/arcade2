@@ -180,16 +180,16 @@ def graphics():
     save("ACTORS", actors)
     (OUT / "ACTORS.raw").write_bytes(reference)
     header = [f"#define {name} {index}" for name, index in names.items()]
-    for field, index in (("widths", 2), ("heights", 3)):
-        values = ", ".join(str(f[index]) for f in frames)
-        header.append(f"static const u8 {field}[] = {{ {values} }};")
     (OUT / "sprites.h").write_text("\n".join(header) + "\n", encoding="ascii")
     emit_blitters(frames, shapes, columns)
 
 
 def emit_blitters(frames, shapes, columns):
     """Share column routines across poses and all four planes."""
-    code = ["sprite_table:"]
+    code = ["sprite_sizes:"]
+    for _, _, width, height in frames:
+        code.append(f"    .byte {height}, {width}")
+    code.append("sprite_table:")
     for address, shape, _, _ in frames:
         code.append(f"    .word {address}, {shape}")
     for pattern, name in shapes.items():

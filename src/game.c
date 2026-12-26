@@ -3,7 +3,7 @@ typedef unsigned short u16;
 #include "build/sprites.h"
 
 extern volatile u8 v6_action_code, game_updates_required;
-extern void restore(u16), draw_actor(u16), blit(u16), load_room(u8);
+extern void compose(void), draw_actor(u16), blit(u16), load_room(u8);
 extern void bump_sound(void), coin_sound(void), kick_sound(void), hurt_sound(void);
 enum { RIGHT = 1, LEFT = 2, JUMP = 4 | 16 | 32 };
 enum { BEND, BLOCK, FIRST, COINS = FIRST + 3, HERO = COINS + 8, KICK, EFFECT, MESSAGE,
@@ -25,8 +25,9 @@ static u8 popup, effect_x, effect_y, effect_frame, subsecond;
 static u8 kick_x, kick_y, kick_pose, kick_left;
 static signed char kick_speed;
 static signed char speed;
-static u16 old[SLOTS], next[SLOTS];
-static u8 previous[SLOTS], poses[SLOTS];
+u16 old[SLOTS], next[SLOTS];
+u8 previous[SLOTS], poses[SLOTS];
+_Static_assert(SLOTS == 20, "Keep compositor slot count in sync");
 u8 columns, rows;
 static u8 displayed[32];
 
@@ -100,80 +101,6 @@ static void digit(u8 column, u8 n) {
     columns = 1;
     rows = 8;
     blit(address);
-}
-
-// Conservative 32-pixel bands for up to 24 pixels starting in each byte.
-static const u8 bands[] = {
-    1,3,3,3, 2,6,6,6, 4,12,12,12, 8,24,24,24,
-    16,48,48,48, 32,96,96,96, 64,192,192,192, 128,128,128,128
-};
-static u8 damage_x, damage_y;
-
-static u8 span(u8 a, u8 w, u8 b, u8 size) {
-    if (a + w <= b || b + size <= a) return 0;
-    u8 end = a + w > b + size ? a + w : b + size;
-    return end - (a < b ? a : b);
-}
-
-static void copy_sprite(u16 address, u8 pose) {
-    columns = widths[pose];
-    rows = heights[pose];
-    blit(address);
-}
-
-static void present(u8 i) {
-    u16 a = old[i], b = next[i];
-    if (a && b) {
-        columns = span(a >> 8, widths[previous[i]], b >> 8, widths[poses[i]]);
-        if (columns) {
-            rows = span(a, heights[previous[i]], b, heights[poses[i]]);
-            if (rows) {
-                rows += rows & 1;
-                u16 left = (a < b ? a : b) & 0xff00;
-                u8 bottom = (u8)a < (u8)b ? (u8)a : (u8)b;
-                blit(left | bottom);
-                return;
-            }
-        }
-    }
-    if (a) copy_sprite(a, previous[i]);
-    if (b) copy_sprite(b, poses[i]);
-}
-
-static void compose(void) {
-    static u8 changed[SLOTS];
-    u8 i, count = 0;
-    damage_x = damage_y = 0;
-    for (i = 0; i < SLOTS; ++i) {
-        u16 a = old[i];
-        if (a == next[i] && (!a || previous[i] == poses[i])) continue;
-        changed[count++] = i;
-        if (!a) continue;
-        columns = widths[previous[i]];
-        rows = heights[previous[i]];
-        restore(a);
-        damage_x |= bands[(a >> 8) & 31];
-        damage_y |= bands[(u8)a >> 3];
-    }
-    if (!count) return;
-    // Redrawing a lower layer can cover a stationary foreground sprite.
-    for (i = 0; i < SLOTS; ++i) {
-        u16 b = next[i];
-        if (!b) continue;
-        u8 x = bands[(b >> 8) & 31], y = bands[(u8)b >> 3];
-        if (old[i] == b && previous[i] == poses[i] &&
-            (!(damage_x & x) || !(damage_y & y))) continue;
-        sprite_index = poses[i];
-        draw_actor(b);
-        damage_x |= x;
-        damage_y |= y;
-    }
-    while (count) {
-        i = changed[--count];
-        present(i);
-        old[i] = next[i];
-        previous[i] = poses[i];
-    }
 }
 
 static u8 crab(u8 i) {
@@ -416,7 +343,15 @@ void play(void) {
     u8 clock = 0;
     for (;;) {
         if (!remaining || !lives) {
-            if (phase) {
+            if (phase && lives && phase != FINAL) {
+                u8 start = game_updates_required;
+                u8 down = v6_action_code;
+                while ((u8)(game_updates_required - start) < 100) {
+                    u8 keys = v6_action_code;
+                    if (keys & ~down) break;
+                    down = keys;
+                }
+            } else if (phase) {
                 while (v6_action_code & JUMP) {}
                 while (!(v6_action_code & JUMP)) {}
             }

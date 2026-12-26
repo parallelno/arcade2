@@ -88,13 +88,19 @@ def check(sock, stream):
     def points():
         return int("".join(map(str, memory(SYMBOLS["score"], 6))))
 
-    def advance(phase):
+    def advance(phase, code=SPACE):
         assert not value("remaining") or not value("lives"), state()
         until("ready", 1)
-        key(SPACE, True)
-        until("ready", 0)
+        if code is None:
+            clock = value("game_updates_required")
+            until("ready", 0, 105)
+            elapsed = (value("game_updates_required") - clock) & 255
+            assert 99 <= elapsed <= 101, (elapsed, state())
+        else:
+            key(code, True)
+            until("ready", 0, 5)
+            key(code, False)
         until("phase", phase)
-        key(SPACE, False)
         until("ready", 1)
         assert value("power") and value("height") == 32
 
@@ -150,7 +156,7 @@ def check(sock, stream):
             until("ready", 1)
         assert value("lives") == 3, state()
 
-    def capture(name):
+    def check_pixels(name):
         for _ in range(500):
             if value("ready"):
                 break
@@ -166,9 +172,12 @@ def check(sock, stream):
         sprites = (BUILD / "ACTORS.raw").read_bytes()
         positions = struct.unpack("<20H", memory(SYMBOLS["old"], 40))
         poses = memory(SYMBOLS["previous"], len(positions))
-        for addr, pose in zip(positions, poses):
+        assert positions == struct.unpack("<20H", memory(SYMBOLS["next"], 40)), name
+        requested = memory(SYMBOLS["poses"], len(positions))
+        for slot, (addr, pose) in enumerate(zip(positions, poses)):
             if not addr:
                 continue
+            assert pose == requested[slot], (name, slot, pose, requested[slot])
             pixels = sprites[pose * 576:(pose + 1) * 576]
             for index, color in enumerate(pixels):
                 if color == 16:
@@ -182,6 +191,9 @@ def check(sock, stream):
         for column in range(0, 32768, 256):
             # The HUD is rendered separately above the sprite area.
             assert screen[column:column + 232] == expected[column:column + 232], (name, column)
+
+    def capture(name):
+        check_pixels(name)
         run(1)
         raw = request(-3)
         image = Image.frombytes("RGBA", (raw["width"], raw["height"]), raw["pixels"])
@@ -204,6 +216,15 @@ def check(sock, stream):
     key(0x70, False)
     key(0x71, False)
     request(6)
+    for filled in range(0, 21, 4):
+        expected = b"\xff" * filled + bytes(20 - filled)
+        for _ in range(250):
+            bar = memory(0x867b, 20 * 256)
+            if bar[::256] == b"\xff" * 20 and bar[1::256] == expected:
+                break
+            run(1)
+        else:
+            raise AssertionError(("missing loading bar step", filled))
     until("ready", 1, 1200)
     capture("start")
     flat = strip()
@@ -228,7 +249,7 @@ def check(sock, stream):
     capture("next")
     for phase in (2, 3):
         before = points()
-        advance(phase)
+        advance(phase, RIGHT if phase == 2 else None)
         assert points() == before
         sweep()
         assert points() >= before + 2400
@@ -238,6 +259,9 @@ def check(sock, stream):
     before = points()
     walk(184)
     assert value("remaining") == 6 and points() == before + 1600
+    for i in range(8):
+        frame()
+        check_pixels(f"spinning coins {i}")
     # The stack blitter masks IRQs briefly. Count serviced ticks, not scans.
     now = value("game_updates_required")
     elapsed = (now - clock) & 255

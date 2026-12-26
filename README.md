@@ -39,9 +39,9 @@ Use a Vector 06C with a 256 KiB RAM disk, floppy boot firmware and AY sound.
 - Walk under POW, jump, then steer left onto the first ledge. POW flips
   grounded enemies once per phase. Climb through the gap near the left
   wall, then through the center gap to reach the top.
-- Moving enemies cost a life. You blink briefly after respawning. Press
-  **Space** at `NEXT` to continue with your score and lives, or at `CLEAR`
-  or `LOST` to start a new run.
+- Moving enemies cost a life. You blink briefly after respawning. `NEXT`
+  advances after two seconds or a new game-control press, keeping your
+  score and lives. Press **Space** at `CLEAR` or `LOST` to start a new run.
 
 | Phases | Challenge |
 | --- | --- |
@@ -54,7 +54,8 @@ Use a Vector 06C with a 256 KiB RAM disk, floppy boot firmware and AY sound.
 [assets.py](src/assets.py) converts sheet crops to 16-color planar graphics,
 generates shared 8080 column routines and packs the fields and 14 AY register
 streams with classic ZX0. [main.asm](src/main.asm) boots via v6gel, loads five
-files and starts interrupt-driven music. Compressed rooms stay in main RAM
+files and starts interrupt-driven music. After firmware boot, the loading
+bar advances once per file. Compressed rooms stay in main RAM
 for transitions without further disk reads. RAM-disk allocation:
 
 | Bank | Contents |
@@ -70,13 +71,16 @@ elapsed ticks without waiting for another interrupt before blitting. Each
 bend shows three poses and can strike each enemy once. Bumps, kicks, pickups
 and damage use timer sound effects alongside AY music.
 
-Only changed sprite rectangles are restored from bank 0. A conservative
+[compose.asm](src/compose.asm) compares positions and poses, stacks changed
+rectangles and restores their old backgrounds from bank 0. A conservative
 overlap check redraws affected foreground layers in bank 1. Overlapping
 old and new positions share one VRAM blit. The stack routines copy byte
 columns in row pairs: coins use 8x16, enemies 16x16 and the player 16x24,
 with an extra column for a four-pixel shift. HUD digits use 8x8. Generated
-code skips transparent bytes, stores opaque bytes directly and masks only
-partial bytes. The uncompressed sprite reference is used only by tests.
+code specializes the transparency pattern, not the pixel values: `POP B`
+reads mask and ink from bank 3. Transparent bytes are skipped, opaque bytes
+stored directly and partial bytes masked. The uncompressed sprite reference
+is used only by tests.
 
 `.\make.cmd test` runs [test.py](src/test.py) against the boot firmware and
 FDD in headless v6emul. It sends keyboard presses and releases over loopback
