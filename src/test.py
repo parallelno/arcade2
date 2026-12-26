@@ -43,33 +43,117 @@ def check(sock, stream):
             if value(name) == target:
                 return
             run(1)
-        raise AssertionError((name, target, {s: value(s) for s in (
-            "ready", "height", "player_x", "grounded", "power", "remaining",
-            "lives", "enemy_x", "flipped", "v6_action_code")}))
+        raise AssertionError((name, target, state()))
+
+    def state():
+        return {s: value(s) for s in ("phase", "tick", "player_x", "height", "grounded",
+                "power", "remaining", "lives", "bend", "v6_action_code")} | {
+            s: list(memory(SYMBOLS[s], 3)) for s in ("enemy_x", "enemy_y", "flipped", "gone")}
+
+    def frame():
+        until("ready", 0)
+        until("ready", 1)
 
     def walk(x):
-        direction = RIGHT if x > value("player_x") else LEFT
+        right = x > value("player_x")
+        direction = RIGHT if right else LEFT
         key(direction, True)
-        until("player_x", x)
+        for _ in range(40):
+            if not value("remaining") or not value("lives"):
+                break
+            if (value("player_x") >= x if right else value("player_x") <= x):
+                break
+            frame()
+        else:
+            raise AssertionError((x, state()))
         key(direction, False)
-        until("ready", 1)
 
     def jump(code=SPACE):
         key(code, True)
-        until("grounded", 0)
+        frame()
         key(code, False)
+        assert not value("grounded"), state()
+
+    def land(y):
+        until("grounded", 1)
+        until("ready", 1)
+        assert value("height") == y, state()
+
+    def points():
+        return int("".join(map(str, memory(SYMBOLS["score"], 6))))
+
+    def advance(phase):
+        assert not value("remaining") or not value("lives"), state()
+        until("ready", 1)
+        key(SPACE, True)
+        until("ready", 0)
+        until("phase", phase)
+        key(SPACE, False)
+        until("ready", 1)
+        assert value("power") and value("height") == 32
+
+    def sweep():
+        x = value("player_x")
+        clock = value("game_updates_required")
+        walk(112)
+        elapsed = (value("game_updates_required") - clock) % 256
+        # 4 pixels per two 50 Hz interrupts, within one render of latency.
+        assert abs(value("player_x") - x - 2 * elapsed) <= 16, (elapsed, state())
+        jump(UP)
+        until("power", 0)
+        until("ready", 1)
+        assert all(memory(SYMBOLS["flipped"], 3)), state()
+        walk(40)
+        land(80)
+        if value("phase") == 1:
+            assert value("remaining") == 2 and points() == 810, state()
+        if value("phase") in (3, 5):
+            key(LEFT, True)
+            until("remaining", 1)
+            key(LEFT, False)
+            until("ready", 1)
+            if value("phase") == 3:
+                walk(204)
+        elif value("phase") != 1:
+            walk(12)
+            walk(36)
+        jump()
+        if value("phase") == 5:
+            walk(104)
+            assert not value("remaining"), state()
+            return
+        if value("phase") == 3:
+            walk(144)
+        else:
+            walk(88)
+        land(128)
+        walk(168)
+        walk(124)
+        jump()
+        walk(184)
+        if value("remaining"):
+            key(RIGHT, True)
+            until("remaining", 0)
+            key(RIGHT, False)
+            until("ready", 1)
+        assert value("lives") == 3, state()
 
     def capture(name):
         until("ready", 1)
-        assert memory(0x58000, 32768) == (BUILD / "FIELD.raw").read_bytes()
+        field = ("FIELD", "BONUS", "GOLD")[value("room")]
+        assert memory(0x58000, 32768) == (BUILD / (field + ".raw")).read_bytes()
         assert memory(0x68000, 32768) == memory(0x8000, 32768), "incomplete blit"
+        run(1)
         raw = request(-3)
         image = Image.frombytes("RGBA", (raw["width"], raw["height"]), raw["pixels"])
         image.resize((256, 256), Image.Resampling.NEAREST).save(BUILD / (name + ".png"))
         colors = {color for _, color in image.getcolors(256)}
-        assert len(colors) >= 11
-        shell_green = (0, 128, 0, 255)
-        assert (shell_green in colors) == bool(value("remaining"))
+        assert len(colors) >= 8
+
+    def strip():
+        # Original 24x8 strip directly above the opening position.
+        return b"".join(memory(0x8000 + plane * 8192 + col * 256 + 72, 8)
+                        for plane in range(4) for col in range(6, 9))
 
     request(2)
     key(0x70, True)
@@ -83,52 +167,65 @@ def check(sock, stream):
     request(6)
     until("ready", 1, 1200)
     capture("start")
-    for name, addr in [("ACTORS", 0x88000), ("MUSIC", 0x78EE0)]:
+    flat = strip()
+    for name, addr in [("ACTORS", 0x88000), ("EXTRA", 0x7A000), ("MUSIC", 0x78EE0)]:
         blob = (BUILD / (name + ".BIN")).read_bytes()
         assert memory(addr, len(blob)) == blob, name
 
     jump()
-    until("remaining", 2)
-    assert value("height") == 80 and value("lives") == 3
-    walk(120)
-    until("height", 32)
-    jump(UP)
-    until("power", 0)
+    until("bend", 3)
     until("ready", 1)
-    assert all(memory(SYMBOLS["flipped"] + 1, 2))
-    walk(80)
-    until("grounded", 1)
-    assert value("height") == 80
+    assert value("flipped") and points() == 10 and value("height") <= 52
+    frame()
+    assert value("bend") == 2
+    capture("bend")
+    assert strip() != flat
+    land(32)
+    until("bend", 0)
+    until("ready", 1)
+    assert strip() == flat
+    sweep()
+    assert points() >= 2410
+    capture("next")
+    for phase in (2, 3):
+        before = points()
+        advance(phase)
+        assert points() == before
+        sweep()
+        assert points() >= before + 2400
+    advance(4)
+    capture("bonus")
+    before = points()
+    walk(184)
+    assert value("remaining") == 6 and points() == before + 1600
+    run(900)
+    assert value("seconds") == 1 and value("remaining") == 6
+    until("remaining", 0, 50)
+    assert not value("seconds") and value("lives") == 3
+    advance(5)
+    capture("crab")
+    frame()
     jump()
-    until("height", 128)
-    until("grounded", 1)
-    walk(168)
-    assert value("remaining") == 1
+    land(32)
+    assert value("angry") and not value("flipped")
     jump()
-    until("grounded", 1)
-    if value("remaining"):
-        key(RIGHT, True)
-        until("remaining", 0)
-        key(RIGHT, False)
+    land(32)
+    assert value("flipped") and points() == before + 1620
+    # Let the other crabs finish dropping onto the lower platforms.
+    for _ in range(3):
+        frame()
+    sweep()
+    advance(6)
+    sweep()
     capture("clear")
-    assert value("lives") == 3
-    key(SPACE, True)
-    until("remaining", 3)
-    key(SPACE, False)
-    until("ready", 1)
-    assert (value("player_x"), value("height"), value("power")) == (48, 32, 1)
-    # Jump away from the patrol, then walk into it without bumping it.
+    advance(1)
+    assert points() == 0 and value("lives") == 3
+    # With no keys held, enemies descend, use the pipes and reach the player.
     for lives in (2, 1, 0):
-        walk(0)
-        jump()
-        until("grounded", 1)
-        assert value("height") == 80
-        key(RIGHT, True)
-        until("lives", lives)
-        key(RIGHT, False)
-        until("ready", 1)
+        until("lives", lives, 1800)
     capture("lost")
-    assert value("remaining") == 3
+    advance(1)
+    assert value("lives") == value("remaining") == 3
     until("v6_gc_buffer_idx", 48, 550)
     assert value("setting_music")
     source = (BUILD / "MUSIC.raw").read_bytes()
@@ -159,4 +256,4 @@ with subprocess.Popen([
             check(connection, stream)
     finally:
         emulator.terminate()
-print("Firmware boot, RAM banks, blits, patrols, POW, clear, replay, loss and AY passed.")
+print("Boot, blits, speed, bends, score, coins, POW, six phases, loss, replay and AY passed.")

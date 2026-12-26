@@ -1,14 +1,18 @@
 .global main, wait_frame, restore, blit, draw_actor
+.global load_room, bump_sound, coin_sound, kick_sound, hurt_sound
 .include "common/v6_consts.asm"
 .include "common/v6_macros.asm"
 .include "os/v6_fdd_macros.asm"
 .include "sound/v6_gc_consts.asm"
 
 FIELD_LEN .filesize "build/FIELD.BIN"
+BONUS_LEN .filesize "build/BONUS.BIN"
+GOLD_LEN .filesize "build/GOLD.BIN"
+EXTRA_LEN .filesize "build/EXTRA.BIN"
 ACTORS_LEN .filesize "build/ACTORS.BIN"
 MUSIC_LEN .filesize "build/MUSIC.BIN"
 WORK = RAM_DISK_M_BACKBUFF | RAM_DISK_M_8F
-.if FIELD_LEN > 0x8000 || ACTORS_LEN > 0x8000 || MUSIC_LEN + 0x8ee0 > 0x10000
+.if EXTRA_LEN > 0x6000 || ACTORS_LEN > 0x8000 || MUSIC_LEN + 0x8ee0 > 0xa000
     .error "asset exceeds RAM-disk window"
 .endif
 
@@ -19,25 +23,48 @@ main:
             hlt
             call v6_sfx_player_init
             lxi h, files
-            mvi e, 3
+            mvi e, 6
             call fdd_load_files
             jc disk_error
-            lxi d, SCR_BUFF0_ADDR
+            CALL_RAM_DISK_FUNC(v6_gc_init_song, RAM_DISK_MUSIC, true)
+            CALL_RAM_DISK_FUNC(v6_gc_start, RAM_DISK_MUSIC)
+            jmp play
+
+load_room:
+            lxi d, field_data
+            ora a
+            jz decode
+            lxi d, bonus_data
+            dcr a
+            jz decode
+            lxi d, gold_data
+decode:
             lxi b, SCR_BUFF0_ADDR
-            di
-            mvi a, RAM_DISK_M_BACKBUFF2 | RAM_DISK_M_8F
-            call dzx0_rd
-            ei
+            CALL_RAM_DISK_FUNC(dzx0, RAM_DISK_M_BACKBUFF2 | RAM_DISK_M_8F)
             mvi a, RAM_DISK_S_BACKBUFF2 | WORK
             call copy_room
             mvi a, RAM_DISK_S_BACKBUFF
             call copy_room
             lxi h, 0x8000 + ACTORS_LEN - 16
             mvi a, RAM_DISK_S3
-            call copy_palette_request_update
-            CALL_RAM_DISK_FUNC(v6_gc_init_song, RAM_DISK_MUSIC, true)
-            CALL_RAM_DISK_FUNC(v6_gc_start, RAM_DISK_MUSIC)
-            jmp play
+            jmp copy_palette_request_update
+
+bump_sound:
+            lxi h, bump_cue
+            jmp v6_sfx_play
+coin_sound:
+            lxi h, coin_cue
+            jmp v6_sfx_play
+kick_sound:
+            lxi h, kick_cue
+            jmp v6_sfx_play
+hurt_sound:
+            lxi h, hurt_cue
+            jmp v6_sfx_play
+bump_cue:   .word 6200, 6100, 4800, 4700, 3900, 3800, 0
+coin_cue:   .word 1520, 1510, 1520, 1510, 1010, 1000, 1010, 1000, 1010, 1000, 0
+kick_cue:   .word 2800, 2600, 2100, 1900, 1700, 1500, 1100, 1000, 0
+hurt_cue:   .word 2500, 2700, 3300, 3500, 4200, 4400, 5200, 5400, 6500, 6700, 0
 
 copy_room:
             lxi h, SCR_BUFF0_ADDR
@@ -94,6 +121,14 @@ draw_actor:
             xchg
             ; 24x24, four planes, mask + ink = 576 bytes per frame.
             lda sprite_index
+            mvi b, 0x80
+            mvi c, RAM_DISK_S3 | WORK
+            cpi 55
+            jc frame_offset
+            sui 55
+            mvi b, 0xa0
+            mvi c, RAM_DISK_S2 | WORK
+frame_offset:
             mov l, a
             mvi h, 0
             .loop 6
@@ -101,14 +136,14 @@ draw_actor:
             .endloop
             add a
             add h
-            adi 0x80
+            add b
             mov h, a
             di
             shld sprite_sp + 1
             lxi h, 0
             dad sp
             shld restore_stack + 1
-            mvi a, RAM_DISK_S3 | WORK
+            mov a, c
             RAM_DISK_ON_BANK()
 sprite_sp:
             lxi sp, 0
@@ -158,7 +193,18 @@ disk_error:
 music_name:  .text "MUSIC   BIN"
 actors_name: .text "ACTORS  BIN"
 field_name:  .text "FIELD   BIN"
+bonus_name:  .text "BONUS   BIN"
+gold_name:   .text "GOLD    BIN"
+extra_name:  .text "EXTRA   BIN"
 files:
             FDD_LOAD_PARAMS(music_name, RAM_DISK_S2, _gc_song_data, MUSIC_LEN)
             FDD_LOAD_PARAMS(actors_name, RAM_DISK_S3, 0x8000, ACTORS_LEN)
-            FDD_LOAD_PARAMS(field_name, RAM_DISK_OFF_CMD, SCR_BUFF0_ADDR, FIELD_LEN)
+            FDD_LOAD_PARAMS(extra_name, RAM_DISK_S2, 0xa000, EXTRA_LEN)
+            FDD_LOAD_PARAMS(field_name, RAM_DISK_OFF_CMD, field_data, FIELD_LEN)
+            FDD_LOAD_PARAMS(bonus_name, RAM_DISK_OFF_CMD, bonus_data, BONUS_LEN)
+            FDD_LOAD_PARAMS(gold_name, RAM_DISK_OFF_CMD, gold_data, GOLD_LEN)
+.pack
+field_data: .storage FIELD_LEN
+bonus_data: .storage BONUS_LEN
+gold_data:  .storage GOLD_LEN
+.endpack

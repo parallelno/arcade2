@@ -9,8 +9,8 @@ FLAGS := -D STACK_MAIN_PROGRAM_ADDR=0x7ffe -f obj
 CLANG := $(TOOLS)/v6clang/bin/clang.exe
 TARGET := -target i8080-unknown-v6clang
 ENGINE := $(wildcard $(GEL)/*.asm $(GEL)/*/*.asm $(GEL)/*/*/*.asm)
-ASSETS := build/FIELD.BIN build/ACTORS.BIN build/MUSIC.BIN
-RAW := build/FIELD.raw build/MUSIC.raw
+ASSETS := build/FIELD.BIN build/BONUS.BIN build/GOLD.BIN build/ACTORS.BIN build/EXTRA.BIN build/MUSIC.BIN
+RAW := build/FIELD.raw build/BONUS.raw build/GOLD.raw build/MUSIC.raw
 
 .DELETE_ON_ERROR:
 .PHONY: all test run

@@ -74,12 +74,28 @@ def graphics():
     field.paste((0, 0, 0), (0, 16, 256, 41))
     field.paste((0, 0, 0), (0, 216, 64, 224))
     field.paste(label("PIPE RELAY", 3), (88, 5))
-    field.paste(label("LIFE", 9), (8, 24))
-    field.paste(label("LEFT", 5), (168, 24))
+    field.paste(label("I", 3), (8, 16))
+    field.paste(label("PHASE", 9), (96, 16))
+    field.paste(label("LIFE", 5), (184, 16))
     field.paste(label("BUMP FROM BELOW   TOUCH TO KICK", 1), (4, 245))
-    raw = OUT / "FIELD.raw"
-    raw.write_bytes(bytes(planes(indexed(field))))
-    save("FIELD", pack(raw, "-c"))
+    for name, tile in [("FIELD", None), ("BONUS", (16, 320)), ("GOLD", (288, 80))]:
+        room = field.copy()
+        if tile:
+            x, y = tile
+            block = fields.crop((x, y, x + 8, y + 8))
+            for row in (80, 128, 136, 176):
+                for col in range(0, 256, 8):
+                    if field.getpixel((col, row)) == COLORS[3]:
+                        room.paste(block, (col, row))
+        if name == "BONUS":
+            room.paste((0, 0, 0), (0, 41, 256, 79))
+            room.paste((0, 0, 0), (0, 240, 256, 256))
+            room.paste(label("COLLECT ALL COINS", 9), (60, 245))
+            room.paste(label("TIME", 3), (176, 16))
+            room.paste((0, 0, 0), (208, 16, 216, 24))
+        raw = OUT / (name + ".raw")
+        raw.write_bytes(bytes(planes(indexed(room))))
+        save(name, pack(raw, "-c"))
 
     actors = bytearray()
 
@@ -113,6 +129,29 @@ def graphics():
     actors.extend(round(r / 255 * 7) | round(g / 255 * 7) << 3 | round(b / 255 * 3) << 6
                   for r, g, b in COLORS)
     save("ACTORS", actors)
+    actors = bytearray()
+    for n in range(4, 10):
+        frame(label(str(n), 1))
+    for x, y in [(32, 112), (32, 136), (144, 112)]:
+        for offset in (0, 32, 64):
+            bend = tiles.crop((x + offset, y, x + offset + 24, y + 16))
+            # The raised tile replaces, rather than overlays, the flat strip.
+            for j in range(8, 16):
+                for i in range(24):
+                    if bend.getpixel((i, j)) in KEYS:
+                        bend.putpixel((i, j), (0, 0, 0))
+            frame(bend)
+    for y in (88, 112, 136):
+        for x in (160, 184):
+            for shift in (0, 4):
+                frame(patrol.crop((x, y, x + 16, y + 16)), shift)
+    for x in (256, 272, 288, 304):
+        frame(tiles.crop((x, 40, x + 8, 56)))
+    for points in ("10", "800", "1UP"):
+        frame(label(points, 14))
+    for i in range(0, 12, 3):
+        frame(label("NEXT   SPACE"[i:i + 3], 3))
+    save("EXTRA", actors)
 
 
 def music():
