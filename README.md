@@ -63,11 +63,13 @@ for transitions without further disk reads. RAM-disk allocation:
 | 0 | Clean 32 KiB playfield |
 | 1 | Composited 32 KiB back buffer |
 | 2 | AY decoder workspace and score at `$8EE0` |
-| 3 | Packed mask/ink pairs for both horizontal shifts and the palette |
+| 3 | Packed mask/ink pairs for all four horizontal shifts and the palette |
 
-[game.c](src/game.c) runs physics every two 50 Hz interrupts (100 pixels per
-second walking). The main loop samples the IRQ counter and catches up on
-elapsed ticks without waiting for another interrupt before blitting. Each
+[game.c](src/game.c) steps movement and collisions once per serviced 50 Hz
+interrupt (two pixels per step, 100 pixels per second walking). Timers and
+animation advance at 25 Hz. The IRQ saves a keyboard sample for each step.
+If rendering spans several interrupts, the main loop replays those inputs
+in order, then draws the latest state once. Rendering can reach 50 FPS. Each
 bend shows three poses and can strike each enemy once. Bumps, kicks, pickups
 and damage use timer sound effects alongside AY music.
 
@@ -76,7 +78,8 @@ rectangles and restores their old backgrounds from bank 0. A conservative
 overlap check redraws affected foreground layers in bank 1. Overlapping
 old and new positions share one VRAM blit. The stack routines copy byte
 columns in row pairs: coins use 8x16, enemies 16x16 and the player 16x24,
-with an extra column for a four-pixel shift. HUD digits use 8x8. Generated
+with preshifts of 0, 2, 4 and 6 pixels. Nonzero shifts add one byte column.
+HUD digits use 8x8. Generated
 code specializes the transparency pattern, not the pixel values: `POP B`
 reads mask and ink from bank 3. Transparent bytes are skipped, opaque bytes
 stored directly and partial bytes masked. The uncompressed sprite reference
@@ -86,7 +89,8 @@ is used only by tests.
 FDD in headless v6emul. It sends keyboard presses and releases over loopback
 IPC without patching game state. It checks the disk load, RAM banks, VRAM
 against an independent pixel-by-pixel composition,
-walking speed, bend and restoration pixels, POW, kicks, score, coin pickup,
+movement and timer cadence, all four walking shifts, bend and restoration
+pixels, POW, kicks, score, coin pickup,
 bonus timeout, crab hits, all six phases, restart, life loss and decoded AY
 streams. Screenshots include `build\bend.png`, `build\bonus.png`,
 `build\crab.png` and `build\clear.png`. Use `.\make.cmd -B test` for a full

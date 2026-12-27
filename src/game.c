@@ -3,6 +3,7 @@ typedef unsigned short u16;
 #include "build/sprites.h"
 
 extern volatile u8 v6_action_code, game_updates_required;
+volatile u8 input_history[256];
 extern void compose(void), draw_actor(u16), blit(u16), load_room(u8);
 extern void bump_sound(void), coin_sound(void), kick_sound(void), hurt_sound(void);
 enum { RIGHT = 1, LEFT = 2, JUMP = 4 | 16 | 32 };
@@ -12,11 +13,11 @@ enum { BONUS = 4, FINAL = 6 };
 static const u8 platforms[] = {80, 120, 128, 176};
 static const u8 bonus_x[] = {72, 184, 40, 208, 88, 160, 64, 184};
 static const u8 bonus_y[] = {32, 32, 80, 80, 128, 128, 176, 176};
-static const u8 arc[] = {0, 9, 15, 19, 20, 19, 15, 9};
+static const u8 arc[] = {0, 5, 9, 12, 15, 17, 19, 20, 20, 20, 19, 17, 15, 12, 9, 5};
 static const u8 wave[] = {0, 0, 2, 1};
 
 u8 sprite_index, ready, render_id, player_x, height, grounded, lives, remaining, power;
-u8 phase, room, seconds, score[6], tick, facing, jump;
+u8 phase, room, seconds, score[6], tick, facing, jump, motion;
 u8 enemy_x[3], enemy_y[3], flipped[3], gone[3], angry[3];
 u8 bend, bend_x, bend_y, coins[8], coin_x, coin_y;
 static u8 backwards[3], bounce[3], falling[3], struck[3], held, walk, shield;
@@ -25,6 +26,7 @@ static u8 popup, effect_x, effect_y, effect_frame, subsecond;
 static u8 kick_x, kick_y, kick_pose, kick_left;
 static signed char kick_speed;
 static signed char speed;
+u8 air_step;
 u16 old[SLOTS], next[SLOTS];
 u8 previous[SLOTS], poses[SLOTS];
 _Static_assert(SLOTS == 20, "Keep compositor slot count in sync");
@@ -35,7 +37,7 @@ static void spawn(void) {
     player_x = 48;
     height = 32;
     grounded = 1;
-    speed = facing = walk = 0;
+    speed = air_step = facing = walk = 0;
 }
 
 static void start_phase(void) {
@@ -54,7 +56,7 @@ static void start_phase(void) {
     remaining = phase == BONUS ? 8 : 3;
     power = dirty = 1;
     seconds = 20;
-    tick = bend = popup = subsecond = shield = coin_y = kick_y = 0;
+    motion = tick = bend = popup = subsecond = shield = coin_y = kick_y = 0;
     for (u8 i = 0; i < 8; ++i) coins[i] = 1;
     for (u8 i = 0; i < 3; ++i) {
         enemy_x[i] = 48 + i * 72;
@@ -119,19 +121,19 @@ static void render(void) {
         for (i = 0; i < 8; ++i)
             if (coins[i]) place(COINS + i, bonus_x[i], bonus_y[i], spin);
     } else {
-        if (coin_y) place(COINS, coin_x, coin_y, spin);
-        if (remaining && kick_y) place(KICK, kick_x, kick_y, kick_pose + ((kick_x >> 2) & 1));
+        if (coin_y) place(COINS, coin_x, coin_y, spin + ((coin_x & 6) << 1));
+        if (remaining && kick_y) place(KICK, kick_x, kick_y, kick_pose + ((kick_x >> 1) & 3));
         for (i = 0; i < 3; ++i) {
             if (gone[i]) continue;
-            u8 pose = flipped[i] ? FLIPPED : (backwards[i] ? SHELL : SHELL + 4) + ((tick >> 1) & 2);
+            u8 pose = flipped[i] ? FLIPPED : (backwards[i] ? SHELL : SHELL + 8) + (tick & 4);
             if (crab(i))
-                pose = CRAB + (flipped[i] ? 8 : angry[i] ? 4 : 0) + ((tick >> 1) & 2);
+                pose = CRAB + (flipped[i] ? 16 : angry[i] ? 8 : 0) + (tick & 4);
             place(FIRST + i, enemy_x[i], enemy_y[i] + arc[bounce[i]],
-                  pose + ((enemy_x[i] >> 2) & 1));
+                  pose + ((enemy_x[i] >> 1) & 3));
         }
     }
-    u8 pose = !grounded ? 6 : walk ? (tick & 4 ? 2 : 4) : 0;
-    if (!(shield & 2)) place(HERO, player_x, height, facing + pose + ((player_x >> 2) & 1));
+    u8 pose = !grounded ? 12 : walk ? (tick & 4 ? 4 : 8) : 0;
+    if (!(shield & 2)) place(HERO, player_x, height, facing + pose + ((player_x >> 1) & 3));
     if (popup) place(EFFECT, effect_x, effect_y + 12 - popup, effect_frame);
     if (!remaining || !lives) {
         u8 message = !lives ? LOST : phase == FINAL ? CLEAR : NEXT;
@@ -169,7 +171,7 @@ static u8 close_to(u8 a, u8 b, u8 radius) {
 
 static void hit(u8 i, u8 shock) {
     if (gone[i] || falling[i] || bounce[i]) return;
-    bounce[i] = 7;
+    bounce[i] = 14;
     backwards[i] ^= 1;
     if (flipped[i] && !shock) flipped[i] = 0;
     else if (!shock && crab(i) && !angry[i]) angry[i] = 1;
@@ -192,26 +194,28 @@ static void deform(u8 y) {
 static void move(u8 keys) {
     walk = keys & (LEFT | RIGHT);
     if (keys & LEFT) {
-        facing = 8;
-        player_x = player_x ? player_x - 4 : 232;
+        facing = 16;
+        player_x = player_x ? player_x - 2 : 232;
     } else if (keys & RIGHT) {
         facing = 0;
-        player_x = player_x < 232 ? player_x + 4 : 0;
+        player_x = player_x < 232 ? player_x + 2 : 0;
     }
     if (grounded && jump) {
-        speed = 16;
+        speed = 8;
         grounded = 0;
     }
     if (grounded && (supported(player_x, height) ||
         (power && height == 88 && close_to(player_x, 120, 8)))) return;
     grounded = 0;
+    // Split each original vertical displacement over two collision steps.
+    air_step ^= 1;
     if (speed > 0) {
         u8 before = height;
         height += speed;
-        speed -= 2;
+        if (!air_step) --speed;
         if (height > 200) {
             height = 200;
-            speed = 0;
+            speed = air_step = 0;
         }
         if (power && close_to(player_x, 120, 8) && before < 52 && height >= 52) {
             power = 0;
@@ -224,30 +228,49 @@ static void move(u8 keys) {
             u8 ceiling = y - 28;
             if (before < ceiling && height >= ceiling && supported(player_x, y)) {
                 height = ceiling;
-                speed = 0;
+                speed = air_step = 0;
                 deform(y);
                 break;
             }
         }
     } else {
-        if (speed > -14) speed -= 2;
+        if (air_step && speed > -7) --speed;
         for (signed char n = speed; n < 0; ++n) {
             --height;
             if (supported(player_x, height) ||
                 (power && height == 88 && close_to(player_x, 120, 8))) {
                 grounded = 1;
-                speed = 0;
+                speed = air_step = 0;
                 break;
             }
         }
     }
 }
 
+static void move_enemy(u8 i) {
+    if (flipped[i]) {
+        if (!(motion & 1) && !--flipped[i]) angry[i] = 1;
+    } else if (falling[i]) {
+        enemy_y[i] -= 4;
+        if (supported(enemy_x[i], enemy_y[i])) falling[i] = 0;
+    } else if (angry[i] || remaining == 1 || !(motion & (phase == 1 ? 3 : 1))) {
+        if (enemy_x[i] == 0 || enemy_x[i] == 232) {
+            if (enemy_y[i] == 32) {
+                enemy_y[i] = 176;
+                enemy_x[i] = enemy_x[i] ? 192 : 48;
+            }
+            backwards[i] = enemy_x[i] > 112;
+        }
+        enemy_x[i] += backwards[i] ? -2 : 2;
+        falling[i] = !supported(enemy_x[i], enemy_y[i]);
+    }
+}
+
 static void patrols(void) {
     if (kick_y) {
-        kick_x += kick_left ? -4 : 4;
+        kick_x += kick_left ? -2 : 2;
         kick_y += kick_speed;
-        kick_speed -= 2;
+        if (!(motion & 1)) --kick_speed;
         if (kick_x > 232 || kick_y < 24) kick_y = 0;
     }
     for (u8 i = 0; i < 3; ++i) {
@@ -261,22 +284,7 @@ static void patrols(void) {
             --bounce[i];
             continue;
         }
-        if (flipped[i]) {
-            if (!--flipped[i]) angry[i] = 1;
-        } else if (falling[i]) {
-            enemy_y[i] -= 8;
-            if (supported(enemy_x[i], enemy_y[i])) falling[i] = 0;
-        } else if (angry[i] || remaining == 1 || !(tick & (phase == 1 ? 3 : 1))) {
-            if (enemy_x[i] == 0 || enemy_x[i] == 232) {
-                if (enemy_y[i] == 32) {
-                    enemy_y[i] = 176;
-                    enemy_x[i] = enemy_x[i] ? 192 : 48;
-                }
-                backwards[i] = enemy_x[i] > 112;
-            }
-            enemy_x[i] += backwards[i] ? -4 : 4;
-            falling[i] = !supported(enemy_x[i], enemy_y[i]);
-        }
+        move_enemy(i);
         if (shield || !close_to(player_x, enemy_x[i], 12) ||
             !close_to(height, enemy_y[i], 12)) continue;
         if (flipped[i]) {
@@ -285,8 +293,8 @@ static void patrols(void) {
             kick_x = enemy_x[i];
             kick_y = enemy_y[i];
             kick_left = facing;
-            kick_pose = crab(i) ? CRAB + 8 : FLIPPED;
-            kick_speed = 6;
+            kick_pose = crab(i) ? CRAB + 16 : FLIPPED;
+            kick_speed = 3;
             kick_sound();
             award(EIGHT_HUNDRED, enemy_x[i], enemy_y[i] + 16);
             if (remaining && !coin_y) {
@@ -313,9 +321,12 @@ static u8 collect(u8 x, u8 y) {
 }
 
 static void update(u8 keys) {
-    ++tick;
-    if (popup) --popup;
-    if (shield) --shield;
+    if (!(++motion & 1)) {
+        ++tick;
+        if (popup) --popup;
+        if (shield) --shield;
+        if (bend) --bend;
+    }
     move(keys);
     if (phase == BONUS) {
         for (u8 i = 0; i < 8; ++i) {
@@ -324,7 +335,7 @@ static void update(u8 keys) {
                 if (!--remaining) award(EXTRA_LIFE, player_x, height + 16);
             }
         }
-        if (++subsecond == 25) {
+        if (!(motion & 1) && ++subsecond == 25) {
             dirty = 1;
             subsecond = 0;
             if (!--seconds) remaining = 0;
@@ -333,8 +344,8 @@ static void update(u8 keys) {
         patrols();
         if (coin_y) {
             if (collect(coin_x, coin_y) || coin_x == 232) coin_y = 0;
-            else if (!supported(coin_x - 4, coin_y)) coin_y -= 8;
-            else if (!(tick & 3)) coin_x += 8;
+            else if (!supported(coin_x - 4, coin_y)) coin_y -= 4;
+            else if (!(motion & 1)) coin_x += 2;
         }
     }
 }
@@ -360,18 +371,14 @@ void play(void) {
             render();
             clock = game_updates_required;
         }
-        // Advance physics at 25 Hz even when a busy blit spans several IRQs.
+        // Consume each pending 50 Hz step, then draw only the latest state.
         u8 now = game_updates_required;
-        if ((u8)(now - clock) < 2) continue;
-        u8 keys = v6_action_code;
-        // Show every deformation pose, even when several physics steps are due.
-        if (bend) --bend;
-        jump = (keys & JUMP) && !held;
-        held = keys & JUMP;
-        while ((u8)(now - clock) >= 2 && lives && remaining) {
-            clock += 2;
+        if (now == clock) continue;
+        while (now != clock && lives && remaining) {
+            u8 keys = input_history[clock++];
+            jump = (keys & JUMP) && !held;
+            held = keys & JUMP;
             update(keys);
-            jump = 0;
         }
         render();
     }

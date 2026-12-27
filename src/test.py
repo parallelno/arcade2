@@ -52,7 +52,12 @@ def check(sock, stream):
 
     def frame():
         # A render can finish and the next update start within one video scan.
-        until("render_id", (value("render_id") + 1) & 255)
+        previous = value("render_id")
+        for _ in range(20):
+            run(1)
+            if value("render_id") != previous:
+                return
+        raise AssertionError(("render stalled", state()))
 
     def wait_state(name, target):
         for _ in range(100):
@@ -65,7 +70,7 @@ def check(sock, stream):
         right = x > value("player_x")
         direction = RIGHT if right else LEFT
         key(direction, True)
-        for _ in range(40):
+        for _ in range(120):
             if not value("remaining") or not value("lives"):
                 break
             if (value("player_x") >= x if right else value("player_x") <= x):
@@ -109,7 +114,7 @@ def check(sock, stream):
         clock = value("game_updates_required")
         walk(112)
         elapsed = (value("game_updates_required") - clock) % 256
-        # 4 pixels per two 50 Hz interrupts, within one render of latency.
+        # Two pixels per serviced interrupt, allowing for render latency.
         assert abs(value("player_x") - x - 2 * elapsed) <= 16, (elapsed, state())
         if value("phase") == 5:
             # POW only reaches grounded crabs; wait for both drops to finish.
@@ -236,8 +241,7 @@ def check(sock, stream):
     capture("jump")
     wait_state("bend", 3)
     assert value("flipped") and points() == 10 and value("height") <= 52
-    frame()
-    assert value("bend") == 2
+    wait_state("bend", 2)
     capture("bend")
     assert strip() != flat
     land(32)
@@ -298,6 +302,35 @@ def check(sock, stream):
     capture("lost")
     advance(1)
     assert value("lives") == value("remaining") == 3
+
+    # Sample at render entry: physics can advance again just after the blit.
+    key(RIGHT, True)
+    shifts = set()
+    hero = 13
+    start = value("motion")
+    tick = value("tick")
+    clock = value("game_updates_required")
+    for _ in range(20):
+        previous = value("render_id")
+        for _ in range(500):
+            request(50, haltExit=False, maxFrames=0, maxCycles=1000)
+            if value("render_id") != previous:
+                break
+        else:
+            raise AssertionError(("render stalled", state()))
+        x = value("player_x")
+        steps = (value("motion") - start) & 255
+        assert ((value("tick") - tick) & 255) == (steps + (start & 1)) // 2
+        check_pixels("walking")
+        address, = struct.unpack("<H", memory(SYMBOLS["old"] + 2 * hero, 2))
+        shift = (memory(SYMBOLS["previous"] + hero, 1)[0] & 3) * 2
+        assert x == ((address >> 8) - 128) * 8 + shift, state()
+        shifts.add(shift)
+    key(RIGHT, False)
+    assert shifts == {0, 2, 4, 6}, shifts
+    elapsed = (value("game_updates_required") - clock) & 255
+    assert steps >= 20 and abs(steps - elapsed) <= 4 and elapsed < 40, (steps, elapsed)
+
     until("v6_gc_buffer_idx", 48, 550)
     assert value("setting_music")
     source = (BUILD / "MUSIC.raw").read_bytes()

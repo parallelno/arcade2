@@ -46,7 +46,21 @@ load_resource:
             jnz load_resource
             CALL_RAM_DISK_FUNC(v6_gc_init_song, RAM_DISK_MUSIC, true)
             CALL_RAM_DISK_FUNC(v6_gc_start, RAM_DISK_MUSIC)
+            lxi h, sample_controls
+            shld controls_check_func_ptr
             jmp play
+
+; v6gel calls controls_check immediately before incrementing the IRQ clock.
+sample_controls:
+            call controls_keys_check
+            lda game_updates_required
+            mov e, a
+            mvi d, 0
+            lxi h, input_history
+            dad d
+            lda v6_action_code
+            mov m, a
+            ret
 
 ; Use only the high bitplane, independent of the firmware's other planes.
 loading_bar:

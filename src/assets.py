@@ -140,10 +140,10 @@ def graphics():
                 pose = source.crop((x, row, x + 16, 48))
                 if mirror:
                     pose = pose.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-                for shift in (0, 4):
+                for shift in range(0, 8, 2):
                     frame(pose, shift)
     group("FLIPPED")
-    for shift in range(0, 8, 4):
+    for shift in range(0, 8, 2):
         frame(patrol.crop((160, 56, 176, 72)), shift)
     group("POW_FRAME")
     frame(tiles.crop((224, 16, 240, 32)))
@@ -167,11 +167,12 @@ def graphics():
     group("CRAB")
     for y in (88, 112, 136):
         for x in (160, 184):
-            for shift in (0, 4):
+            for shift in range(0, 8, 2):
                 frame(patrol.crop((x, y, x + 16, y + 16)), shift)
     group("COIN")
-    for x in (256, 272, 288, 304):
-        frame(tiles.crop((x, 40, x + 8, 56)))
+    for shift in range(0, 8, 2):
+        for x in (256, 272, 288, 304):
+            frame(tiles.crop((x, 40, x + 8, 56)), shift)
     for name, points in [("TEN", "10"), ("EIGHT_HUNDRED", "800"), ("EXTRA_LIFE", "1UP")]:
         group(name)
         frame(label(points, 14))
