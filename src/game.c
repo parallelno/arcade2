@@ -2,7 +2,7 @@ typedef unsigned char u8;
 typedef unsigned short u16;
 #include "build/sprites.h"
 
-extern volatile u8 v6_action_code, game_updates_required;
+extern volatile u8 v6_action_code, game_updates_required, v6_scr_offset_y;
 volatile u8 input_history[256];
 extern void compose(void), draw_actor(u16), blit(u16), load_room(u8);
 extern void bump_sound(void), coin_sound(void), kick_sound(void), hurt_sound(void);
@@ -23,9 +23,10 @@ u8 bend, bend_x, bend_y, coins[8], coin_x, coin_y;
 static u8 backwards[3], bounce[3], falling[3], struck[3], held, walk, shield;
 u8 dirty;
 static u8 popup, effect_x, effect_y, effect_frame, subsecond;
-static u8 kick_x, kick_y, kick_pose, kick_left;
-static signed char kick_speed;
-static signed char speed;
+static u8 kick_left[3], kick_age[3];
+u8 splash[3], recharge, skid, momentum, phase_done;
+static u8 travel;
+static u8 speed, descent;
 u8 air_step;
 u16 old[SLOTS], next[SLOTS];
 u8 previous[SLOTS], poses[SLOTS];
@@ -37,11 +38,13 @@ static void spawn(void) {
     player_x = 48;
     height = 32;
     grounded = 1;
-    speed = air_step = facing = walk = 0;
+    speed = descent = air_step = facing = walk = skid = momentum = travel = 0;
 }
 
 static void start_phase(void) {
     ready = 0;
+    phase_done = 0;
+    v6_scr_offset_y = 255;
     if (!lives || phase == FINAL) {
         phase = 0;
         lives = 3;
@@ -56,7 +59,7 @@ static void start_phase(void) {
     remaining = phase == BONUS ? 8 : 3;
     power = dirty = 1;
     seconds = 20;
-    motion = tick = bend = popup = subsecond = shield = coin_y = kick_y = 0;
+    motion = tick = bend = popup = subsecond = shield = coin_y = recharge = 0;
     for (u8 i = 0; i < 8; ++i) coins[i] = 1;
     for (u8 i = 0; i < 3; ++i) {
         enemy_x[i] = 48 + i * 72;
@@ -66,6 +69,7 @@ static void start_phase(void) {
         backwards[i] = i != 1;
         flipped[i] = gone[i] = angry[i] = bounce[i] = falling[i] = 0;
     }
+    for (u8 i = 0; i < 3; ++i) kick_age[i] = splash[i] = 0;
     if (phase == 3) enemy_x[1] = 176;
 }
 
@@ -115,16 +119,19 @@ static void render(void) {
     ++render_id;
     for (i = 0; i < SLOTS; ++i) next[i] = 0;
     if (bend) place(BEND, bend_x, bend_y - 8, TILES + room * 3 + wave[bend]);
-    if (power) place(BLOCK, 120, 72, POW_FRAME);
+    place(BLOCK, 120, 72, power ? POW_FRAME : PRESSED + (recharge > 50));
     u8 spin = COIN + (((tick >> 1) + 2) & 3);
     if (phase == BONUS) {
         for (i = 0; i < 8; ++i)
             if (coins[i]) place(COINS + i, bonus_x[i], bonus_y[i], spin);
     } else {
         if (coin_y) place(COINS, coin_x, coin_y, spin + ((coin_x & 6) << 1));
-        if (remaining && kick_y) place(KICK, kick_x, kick_y, kick_pose + ((kick_x >> 1) & 3));
         for (i = 0; i < 3; ++i) {
-            if (gone[i]) continue;
+            if (splash[i]) {
+                place(FIRST + i, enemy_x[i], 16, SPLASH + ((12 - splash[i]) >> 2));
+                continue;
+            }
+            if (gone[i] && !kick_age[i]) continue;
             u8 pose = flipped[i] ? FLIPPED : (backwards[i] ? SHELL : SHELL + 8) + (tick & 4);
             if (crab(i))
                 pose = CRAB + (flipped[i] ? 16 : angry[i] ? 8 : 0) + (tick & 4);
@@ -133,7 +140,8 @@ static void render(void) {
         }
     }
     u8 pose = !grounded ? 12 : walk ? (tick & 4 ? 4 : 8) : 0;
-    if (!(shield & 2)) place(HERO, player_x, height, facing + pose + ((player_x >> 1) & 3));
+    pose = skid && grounded ? SKID + (facing >> 2) : facing + pose;
+    if (!(shield & 2)) place(HERO, player_x, height, pose + ((player_x >> 1) & 3));
     if (popup) place(EFFECT, effect_x, effect_y + 12 - popup, effect_frame);
     if (!remaining || !lives) {
         u8 message = !lives ? LOST : phase == FINAL ? CLEAR : NEXT;
@@ -191,37 +199,68 @@ static void deform(u8 y) {
     bump_sound();
 }
 
+static void steer(u8 direction) {
+    skid = 0;
+    if (momentum && (!walk || direction != facing)) {
+        skid = 1;
+        --momentum;
+    } else if (walk) {
+        facing = direction;
+        if (momentum < 8) ++momentum;
+    }
+}
+
+static void fall(void) {
+    if (air_step && descent < 7) ++descent;
+    for (u8 n = descent; n; --n) {
+        --height;
+        if (supported(player_x, height) ||
+            (height == 88 && close_to(player_x, 120, 8))) {
+            grounded = 1;
+            descent = air_step = 0;
+            return;
+        }
+    }
+}
+
 static void move(u8 keys) {
     walk = keys & (LEFT | RIGHT);
-    if (keys & LEFT) {
-        facing = 16;
-        player_x = player_x ? player_x - 2 : 232;
-    } else if (keys & RIGHT) {
-        facing = 0;
-        player_x = player_x < 232 ? player_x + 2 : 0;
+    steer(keys & LEFT ? 16 : 0);
+    if (!momentum) travel = 0;
+    travel += momentum;
+    if (travel >= 8) {
+        travel -= 8;
+        if (facing) player_x = player_x ? player_x - 2 : 232;
+        else player_x = player_x < 232 ? player_x + 2 : 0;
     }
     if (grounded && jump) {
         speed = 8;
         grounded = 0;
     }
     if (grounded && (supported(player_x, height) ||
-        (power && height == 88 && close_to(player_x, 120, 8)))) return;
+        (height == 88 && close_to(player_x, 120, 8)))) return;
     grounded = 0;
-    // Split each original vertical displacement over two collision steps.
+    // 8, 7, 7, ... 1, 1 gives a 64-pixel free jump.
     air_step ^= 1;
     if (speed > 0) {
         u8 before = height;
         height += speed;
-        if (!air_step) --speed;
+        if (air_step) --speed;
         if (height > 200) {
             height = 200;
             speed = air_step = 0;
         }
-        if (power && close_to(player_x, 120, 8) && before < 52 && height >= 52) {
-            power = 0;
-            bump_sound();
-            if (phase != BONUS)
-                for (u8 i = 0; i < 3; ++i) hit(i, 1);
+        if (close_to(player_x, 120, 8) && before < 52 && height >= 52) {
+            height = 52;
+            speed = air_step = 0;
+            if (power) {
+                power = 0;
+                recharge = 150;
+                bump_sound();
+                if (phase != BONUS)
+                    for (u8 i = 0; i < 3; ++i) hit(i, 1);
+            }
+            return;
         }
         for (u8 i = 0; i < 4; ++i) {
             u8 y = platforms[i];
@@ -233,18 +272,7 @@ static void move(u8 keys) {
                 break;
             }
         }
-    } else {
-        if (air_step && speed > -7) --speed;
-        for (signed char n = speed; n < 0; ++n) {
-            --height;
-            if (supported(player_x, height) ||
-                (power && height == 88 && close_to(player_x, 120, 8))) {
-                grounded = 1;
-                speed = air_step = 0;
-                break;
-            }
-        }
-    }
+    } else fall();
 }
 
 static void move_enemy(u8 i) {
@@ -266,15 +294,52 @@ static void move_enemy(u8 i) {
     }
 }
 
-static void patrols(void) {
-    if (kick_y) {
-        kick_x += kick_left ? -2 : 2;
-        kick_y += kick_speed;
-        if (!(motion & 1)) --kick_speed;
-        if (kick_x > 232 || kick_y < 24) kick_y = 0;
+static void take_coin(u8 x, u8 y) {
+    coin_sound();
+    award(EIGHT_HUNDRED, x, y + 16);
+}
+
+static void falling_coin(u8 i) {
+    if (!coin_y || !close_to(enemy_x[i] + 8, coin_x + 4, 10) ||
+        !close_to(enemy_y[i], coin_y, 14)) return;
+    take_coin(coin_x, coin_y);
+    coin_y = 0;
+}
+
+static void drift(u8 i) {
+    if (kick_left[i]) {
+        if (enemy_x[i]) enemy_x[i] -= 2;
+    } else if (enemy_x[i] < 232) enemy_x[i] += 2;
+}
+
+static void sink(u8 i, u8 drop) {
+    enemy_y[i] -= drop;
+    if (enemy_y[i] <= 16) {
+        kick_age[i] = 0;
+        splash[i] = 12;
+        enemy_y[i] = 0;
     }
+    falling_coin(i);
+}
+
+static void fly(u8 i) {
+    if (splash[i]) {
+        --splash[i];
+        return;
+    }
+    if (!kick_age[i]) return;
+    drift(i);
+    u8 age = kick_age[i]++;
+    if (age <= 6) enemy_y[i] += (8 - age) >> 1;
+    else sink(i, age >= 22 ? 8 : (age - 6) >> 1);
+}
+
+static void patrols(void) {
     for (u8 i = 0; i < 3; ++i) {
-        if (gone[i]) continue;
+        if (gone[i]) {
+            fly(i);
+            continue;
+        }
         if (bend && !struck[i] && enemy_y[i] == bend_y &&
             close_to(enemy_x[i] + 8, bend_x + 12, 16)) {
             struck[i] = 1;
@@ -284,17 +349,16 @@ static void patrols(void) {
             --bounce[i];
             continue;
         }
+        u8 dropping = falling[i];
         move_enemy(i);
+        if (dropping) falling_coin(i);
         if (shield || !close_to(player_x, enemy_x[i], 12) ||
             !close_to(height, enemy_y[i], 12)) continue;
         if (flipped[i]) {
             gone[i] = 1;
             --remaining;
-            kick_x = enemy_x[i];
-            kick_y = enemy_y[i];
-            kick_left = facing;
-            kick_pose = crab(i) ? CRAB + 16 : FLIPPED;
-            kick_speed = 3;
+            kick_age[i] = 1;
+            kick_left[i] = facing;
             kick_sound();
             award(EIGHT_HUNDRED, enemy_x[i], enemy_y[i] + 16);
             if (remaining && !coin_y) {
@@ -315,12 +379,12 @@ static void patrols(void) {
 
 static u8 collect(u8 x, u8 y) {
     if (!close_to(player_x + 8, x + 4, 10) || !close_to(height, y, 16)) return 0;
-    coin_sound();
-    award(EIGHT_HUNDRED, x, y + 16);
+    take_coin(x, y);
     return 1;
 }
 
 static void update(u8 keys) {
+    if (recharge && !--recharge) power = 1;
     if (!(++motion & 1)) {
         ++tick;
         if (popup) --popup;
@@ -328,6 +392,10 @@ static void update(u8 keys) {
         if (bend) --bend;
     }
     move(keys);
+    if (recharge >= 126) {
+        u8 shake = (recharge - 126) >> 2;
+        v6_scr_offset_y = (recharge & 4) ? 255 - shake : 255 + shake;
+    }
     if (phase == BONUS) {
         for (u8 i = 0; i < 8; ++i) {
             if (coins[i] && collect(bonus_x[i], bonus_y[i])) {
@@ -350,19 +418,35 @@ static void update(u8 keys) {
     }
 }
 
+static void finish_phase(void) {
+    u8 start = game_updates_required, clock = start;
+    phase_done = 1;
+    u8 down = v6_action_code;
+    v6_scr_offset_y = 255;
+    while (phase == FINAL || (u8)(clock - start) < 100) {
+        if (clock == game_updates_required) continue;
+        u8 keys = input_history[clock++];
+        if ((keys & ~down) & (phase == FINAL ? JUMP : 255)) return;
+        down = keys;
+        // Keep the last kick moving under NEXT/CLEAR without advancing play.
+        if (phase == BONUS) continue;
+        u8 active = 0;
+        for (u8 i = 0; i < 3; ++i) {
+            if (!kick_age[i] && !splash[i]) continue;
+            active = 1;
+            fly(i);
+        }
+        if (active) render();
+    }
+}
+
 void play(void) {
     u8 clock = 0;
     for (;;) {
         if (!remaining || !lives) {
-            if (phase && lives && phase != FINAL) {
-                u8 start = game_updates_required;
-                u8 down = v6_action_code;
-                while ((u8)(game_updates_required - start) < 100) {
-                    u8 keys = v6_action_code;
-                    if (keys & ~down) break;
-                    down = keys;
-                }
-            } else if (phase) {
+            if (phase && lives) finish_phase();
+            else if (phase) {
+                v6_scr_offset_y = 255;
                 while (v6_action_code & JUMP) {}
                 while (!(v6_action_code & JUMP)) {}
             }

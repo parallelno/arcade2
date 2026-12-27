@@ -69,6 +69,7 @@ def check(sock, stream):
     def walk(x):
         right = x > value("player_x")
         direction = RIGHT if right else LEFT
+        peak = value("height")
         key(direction, True)
         for _ in range(120):
             if not value("remaining") or not value("lives"):
@@ -76,9 +77,11 @@ def check(sock, stream):
             if (value("player_x") >= x if right else value("player_x") <= x):
                 break
             frame()
+            peak = max(peak, value("height"))
         else:
             raise AssertionError((x, state()))
         key(direction, False)
+        return peak
 
     def jump(code=SPACE):
         key(code, True)
@@ -95,15 +98,21 @@ def check(sock, stream):
 
     def advance(phase, code=SPACE):
         assert not value("remaining") or not value("lives"), state()
-        until("ready", 1)
+        if value("lives"):
+            until("phase_done", 1)
+        else:
+            until("ready", 1)
         if code is None:
             clock = value("game_updates_required")
-            until("ready", 0, 105)
+            until("phase", phase, 105)
             elapsed = (value("game_updates_required") - clock) & 255
             assert 99 <= elapsed <= 101, (elapsed, state())
         else:
             key(code, True)
-            until("ready", 0, 5)
+            if value("lives"):
+                until("phase", phase, 8)
+            else:
+                until("ready", 0, 5)
             key(code, False)
         until("phase", phase)
         until("ready", 1)
@@ -127,10 +136,26 @@ def check(sock, stream):
         jump(UP)
         wait_state("power", 0)
         assert all(memory(SYMBOLS["flipped"], 3)), state()
-        walk(40)
+        assert value("v6_scr_offset_y") != 255
+        walk(106)
+        land(32)
+        wait_state("momentum", 0)
+        jump()
+        peak = walk(40)
+        assert 95 <= peak <= 96, (peak, state())
         land(80)
         if value("phase") == 1:
             assert value("remaining") == 2 and points() == 810, state()
+            wait_state("momentum", 0)
+            for _ in range(25):
+                frame()
+                if 5 <= value("splash") <= 8:
+                    break
+            assert 5 <= value("splash") <= 8 and not value("enemy_y")
+            capture("splash")
+            assert memory(SYMBOLS["old"] + 4, 1)[0] == 16
+            # Let the coin roll ahead of the second shell on the middle tier.
+            until("coin_x", 116)
         if value("phase") in (3, 5):
             key(LEFT, True)
             wait_state("remaining", 1)
@@ -139,7 +164,8 @@ def check(sock, stream):
                 walk(204)
         elif value("phase") != 1:
             walk(12)
-            walk(36)
+            walk(30)
+            wait_state("momentum", 0)
         jump()
         if value("phase") == 5:
             walk(104)
@@ -150,8 +176,14 @@ def check(sock, stream):
         else:
             walk(88)
         land(128)
+        if value("phase") == 1:
+            key(RIGHT, True)
+            until("coin_y", 0, 55)
+            assert not value("coin_y") and points() == 2410, state()
+            assert value("player_x") + 14 < value("coin_x"), state()
         walk(168)
-        walk(124)
+        walk(130)
+        wait_state("momentum", 0)
         jump()
         walk(184)
         if value("remaining"):
@@ -221,11 +253,11 @@ def check(sock, stream):
     key(0x70, False)
     key(0x71, False)
     request(6)
-    for filled in range(0, 21, 4):
-        expected = b"\xff" * filled + bytes(20 - filled)
+    for filled in range(0, 19, 3):
+        expected = b"\xff" * filled + bytes(18 - filled)
         for _ in range(250):
-            bar = memory(0x867b, 20 * 256)
-            if bar[::256] == b"\xff" * 20 and bar[1::256] == expected:
+            bar = memory(0x877b, 18 * 256)
+            if bar[::256] == b"\xff" * 18 and bar[1::256] == expected:
                 break
             run(1)
         else:
@@ -233,7 +265,7 @@ def check(sock, stream):
     until("ready", 1, 1200)
     capture("start")
     flat = strip()
-    for name, addr in [("ACTORS", 0x88000), ("MUSIC", 0x78EE0)]:
+    for name, addr in [("ACTORS", 0x88000), ("MUSIC", 0x78EE0), ("EFFECTS", 0x7A000)]:
         blob = (BUILD / (name + ".BIN")).read_bytes()
         assert memory(addr, len(blob)) == blob, name
 
@@ -261,6 +293,21 @@ def check(sock, stream):
     clock = value("game_updates_required")
     capture("bonus")
     before = points()
+    walk(112)
+    wait_state("momentum", 0)
+    jump()
+    wait_state("power", 0)
+    capture("shake")
+    assert struct.unpack("<H", memory(SYMBOLS["old"] + 2, 2))[0] == 0x8F48
+    land(32)
+    until("power", 1, 155)
+    assert value("v6_scr_offset_y") == 255
+    now = value("game_updates_required")
+    elapsed = (now - clock) & 255
+    clock = now
+    jump()
+    wait_state("power", 0)
+    land(32)
     walk(184)
     assert value("remaining") == 6 and points() == before + 1600
     for i in range(8):
@@ -268,7 +315,7 @@ def check(sock, stream):
         check_pixels(f"spinning coins {i}")
     # The stack blitter masks IRQs briefly. Count serviced ticks, not scans.
     now = value("game_updates_required")
-    elapsed = (now - clock) & 255
+    elapsed += (now - clock) & 255
     clock = now
     while elapsed < 990:
         run(min(200, 990 - elapsed))
@@ -330,6 +377,10 @@ def check(sock, stream):
     assert shifts == {0, 2, 4, 6}, shifts
     elapsed = (value("game_updates_required") - clock) & 255
     assert steps >= 20 and abs(steps - elapsed) <= 4 and elapsed < 40, (steps, elapsed)
+    wait_state("skid", 1)
+    capture("skid")
+    wait_state("momentum", 0)
+    assert x < value("player_x") <= x + 14, state()
 
     until("v6_gc_buffer_idx", 48, 550)
     assert value("setting_music")

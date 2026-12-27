@@ -127,11 +127,12 @@ def graphics():
             kind = bytes(m if m in (0, 255) else 1 for m in column)
             pattern.append(columns.setdefault(kind, f"col_{len(columns)}"))
         shape = shapes.setdefault(tuple(pattern), f"shape_{len(shapes)}")
-        frames.append((0x8000 + len(actors), shape, width, image.height))
+        frames.append((base + len(actors), shape, width, image.height))
         for m, bits in zip(keep, planes(ink)):
             if m != 255:
                 actors.extend((m, bits))
 
+    base = 0x8000
     for source, row, xs in [(player, 24, [16, 40, 88, 112]), (patrol, 32, [160, 184])]:
         if source is patrol:
             group("SHELL")
@@ -179,15 +180,29 @@ def graphics():
     actors.extend(round(r / 255 * 7) | round(g / 255 * 7) << 3 | round(b / 255 * 3) << 6
                   for r, g, b in COLORS)
     save("ACTORS", actors)
+    actors = bytearray()
+    base = 0xA000
+    group("SKID")
+    skid = player.crop((136, 24, 152, 48))
+    for pose in (skid, skid.transpose(Image.Transpose.FLIP_LEFT_RIGHT)):
+        for shift in range(0, 8, 2):
+            frame(pose, shift)
+    group("SPLASH")
+    for x in (184, 208, 232):
+        frame(tiles.crop((x, 40, x + 16, 56)))
+    group("PRESSED")
+    for x in (248, 272):
+        frame(tiles.crop((x, 16, x + 16, 32)))
+    save("EFFECTS", actors)
     (OUT / "ACTORS.raw").write_bytes(reference)
     header = [f"#define {name} {index}" for name, index in names.items()]
     (OUT / "sprites.h").write_text("\n".join(header) + "\n", encoding="ascii")
-    emit_blitters(frames, shapes, columns)
+    emit_blitters(frames, shapes, columns, names["SKID"])
 
 
-def emit_blitters(frames, shapes, columns):
+def emit_blitters(frames, shapes, columns, effects_start):
     """Share column routines across poses and all four planes."""
-    code = ["sprite_sizes:"]
+    code = [f"EFFECTS_START = {effects_start}", "sprite_sizes:"]
     for _, _, width, height in frames:
         code.append(f"    .byte {height}, {width}")
     code.append("sprite_table:")
@@ -200,11 +215,20 @@ def emit_blitters(frames, shapes, columns):
     for width in (1, 2, 3):
         code.extend([f"plane_{width}:", "    mov a, h", f"    adi {32 - width}",
                      "    mov h, a", "    jmp dispatch"])
+    tails = {}
     for mask, name in columns.items():
         code.append(name + ":")
         active = mask.rstrip(b"\xff")
         first = len(active) - len(active.lstrip(b"\xff"))
         for i, m in enumerate(active):
+            # After the first POP, equal suffixes with equal row resets can share code.
+            if i > first:
+                key = (len(active), active[i:])
+                if key in tails:
+                    code.append(f"    jmp {tails[key]}")
+                    break
+                tails[key] = f"{name}_row_{i}"
+                code.append(tails[key] + ":")
             if m != 255:
                 if i == first:
                     # The IRQ repairs the last POP B word, never an unread word.
@@ -215,9 +239,10 @@ def emit_blitters(frames, shapes, columns):
                 else:
                     code.append("    mov m, b")
             code.append("    inr l")
-        if active:
-            code.extend(["    mov a, l", f"    sui {len(active)}", "    mov l, a"])
-        code.extend(["    inr h", "    jmp dispatch"])
+        else:
+            if active:
+                code.extend(["    mov a, l", f"    sui {len(active)}", "    mov l, a"])
+            code.extend(["    inr h", "    jmp dispatch"])
     (OUT / "sprites.asm").write_text("\n".join(code) + "\n", encoding="ascii")
 
 

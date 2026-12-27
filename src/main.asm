@@ -11,7 +11,8 @@ GOLD_LEN .filesize "build/GOLD.BIN"
 ACTORS_LEN .filesize "build/ACTORS.BIN"
 MUSIC_LEN .filesize "build/MUSIC.BIN"
 WORK = RAM_DISK_M_BACKBUFF | RAM_DISK_M_8F
-.if ACTORS_LEN > 0x8000 || MUSIC_LEN + 0x8ee0 > 0x10000
+EFFECTS_LEN .filesize "build/EFFECTS.BIN"
+.if ACTORS_LEN > 0x8000 || MUSIC_LEN + 0x8ee0 > 0xa000 || EFFECTS_LEN > 0x6000
     .error "asset exceeds RAM-disk window"
 .endif
 
@@ -23,8 +24,8 @@ main:
             hlt
             call v6_sfx_player_init
             lxi h, files
-            mvi d, 0x86
-            mvi e, 5
+            mvi d, 0x87
+            mvi e, 6
 load_resource:
             push d
             push h
@@ -36,7 +37,7 @@ load_resource:
             pop d
             push h
             mov h, d
-            mvi b, 4
+            mvi b, 3
             mvi a, 255
             mov c, a
             call bar_columns
@@ -84,12 +85,12 @@ bar_palette:
             inx h
             dcr b
             jnz bar_palette
-            mvi h, 0x85
+            mvi h, 0x86
             mvi b, 1
             mvi a, 1
             mov c, a
             call bar_columns
-            mvi b, 20
+            mvi b, 18
             mvi c, 255
             xra a
             call bar_columns
@@ -233,6 +234,12 @@ draw_actor:
             push h
             lda sprite_index
             mov l, a
+            cpi EFFECTS_START
+            mvi a, RAM_DISK_S3 | WORK
+            jc sprite_bank_ready
+            mvi a, RAM_DISK_S2 | WORK
+sprite_bank_ready:
+            sta sprite_bank + 1
             mvi h, 0
             dad h
             dad h
@@ -253,7 +260,8 @@ draw_actor:
             shld restore_stack + 1
             mov h, b
             mov l, c
-            mvi a, RAM_DISK_S3 | WORK
+sprite_bank:
+            mvi a, 0
             di
             RAM_DISK_ON_BANK()
 sprite_sp:
@@ -288,6 +296,7 @@ disk_error:
             hlt
 
 music_name:  .text "MUSIC   BIN"
+effects_name: .text "EFFECTS BIN"
 actors_name: .text "ACTORS  BIN"
 field_name:  .text "FIELD   BIN"
 bonus_name:  .text "BONUS   BIN"
@@ -299,6 +308,7 @@ actors_file:
             FDD_LOAD_PARAMS(field_name, RAM_DISK_OFF_CMD, field_data, FIELD_LEN)
             FDD_LOAD_PARAMS(bonus_name, RAM_DISK_OFF_CMD, bonus_data, BONUS_LEN)
             FDD_LOAD_PARAMS(gold_name, RAM_DISK_OFF_CMD, gold_data, GOLD_LEN)
+            FDD_LOAD_PARAMS(effects_name, RAM_DISK_S2, 0xa000, EFFECTS_LEN)
 .pack
 field_data: .storage FIELD_LEN
 bonus_data: .storage BONUS_LEN

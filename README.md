@@ -30,15 +30,19 @@ Use a Vector 06C with a 256 KiB RAM disk, floppy boot firmware and AY sound.
 
 ## Controls and first moves
 
-- **Left / Right** walk and wrap at the edges. **Space**, **Up** or **Tab**
-  jumps. Release before jumping again. Jump through gaps to climb; hitting
+- **Left / Right** accelerate and wrap at the edges. Release or reverse
+  to skid to a stop. **Space**, **Up** or **Tab** jumps up to 64 pixels.
+  Release before jumping again. Jump through gaps to climb; hitting
   a ledge from underneath stops the jump and bends three tiles.
 - Jump immediately to flip the first shell. A local hit earns **10** points.
   Touch an overturned enemy to kick it away for **800**. Bumping it again
   can set it upright. Enemies recover after six seconds and move faster.
-- Walk under POW, jump, then steer left onto the first ledge. POW flips
-  grounded enemies once per phase. Climb through the gap near the left
+- Walk under POW and jump to shake the screen and flip grounded enemies.
+  The block compresses and recharges in three seconds. Step just left of
+  POW, jump again and steer onto the first ledge. Climb through the gap near the left
   wall, then through the center gap to reach the top.
+- Falling enemies collect rolling coins for you for **800** points each.
+  Kicked enemies fall through the platforms and splash at the bottom.
 - Moving enemies cost a life. You blink briefly after respawning. `NEXT`
   advances after two seconds or a new game-control press, keeping your
   score and lives. Press **Space** at `CLEAR` or `LOST` to start a new run.
@@ -53,7 +57,7 @@ Use a Vector 06C with a 256 KiB RAM disk, floppy boot firmware and AY sound.
 
 [assets.py](src/assets.py) converts sheet crops to 16-color planar graphics,
 generates shared 8080 column routines and packs the fields and 14 AY register
-streams with classic ZX0. [main.asm](src/main.asm) boots via v6gel, loads five
+streams with classic ZX0. [main.asm](src/main.asm) boots via v6gel, loads six
 files and starts interrupt-driven music. After firmware boot, the loading
 bar advances once per file. Compressed rooms stay in main RAM
 for transitions without further disk reads. RAM-disk allocation:
@@ -62,7 +66,7 @@ for transitions without further disk reads. RAM-disk allocation:
 | --- | --- |
 | 0 | Clean 32 KiB playfield |
 | 1 | Composited 32 KiB back buffer |
-| 2 | AY decoder workspace and score at `$8EE0` |
+| 2 | AY decoder workspace, music at `$8EE0`, skid, splash and POW frames at `$A000` |
 | 3 | Packed mask/ink pairs for all four horizontal shifts and the palette |
 
 [game.c](src/game.c) steps movement and collisions once per serviced 50 Hz
@@ -81,7 +85,7 @@ columns in row pairs: coins use 8x16, enemies 16x16 and the player 16x24,
 with preshifts of 0, 2, 4 and 6 pixels. Nonzero shifts add one byte column.
 HUD digits use 8x8. Generated
 code specializes the transparency pattern, not the pixel values: `POP B`
-reads mask and ink from bank 3. Transparent bytes are skipped, opaque bytes
+reads mask and ink from bank 3 or 2. Transparent bytes are skipped, opaque bytes
 stored directly and partial bytes masked. The uncompressed sprite reference
 is used only by tests.
 
@@ -90,7 +94,8 @@ FDD in headless v6emul. It sends keyboard presses and releases over loopback
 IPC without patching game state. It checks the disk load, RAM banks, VRAM
 against an independent pixel-by-pixel composition,
 movement and timer cadence, all four walking shifts, bend and restoration
-pixels, POW, kicks, score, coin pickup,
+pixels, jump height, braking, POW shake and recharge, kicks, splashes, score,
+player and enemy coin pickup,
 bonus timeout, crab hits, all six phases, restart, life loss and decoded AY
 streams. Screenshots include `build\bend.png`, `build\bonus.png`,
 `build\crab.png` and `build\clear.png`. Use `.\make.cmd -B test` for a full
