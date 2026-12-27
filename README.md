@@ -5,6 +5,9 @@ platform bends, coins and actors come from the supplied sheets in
 [refs](refs/). The recording is a movement and gameplay reference, not a
 build dependency. The encounters and AY music are original to this demo.
 
+See the [documentation hub](docs/README.md) for architecture, build and
+tooling, data formats, rendering, optimization techniques and tests.
+
 ## Build and play (Windows x64)
 
 From the repository root in 64-bit PowerShell:
@@ -53,50 +56,14 @@ Use a Vector 06C with a 256 KiB RAM disk, floppy boot firmware and AY sound.
 | 4 | Collect eight spinning coins in 20 seconds. Each is worth 800 points. A perfect room grants one extra life; timeout still advances the game. |
 | 5–6 | Gold platforms with crabs, then a mixed wave. The first local bump angers a crab; the second flips it. |
 
-## Implementation and tests
+## Technical overview
 
-[assets.py](src/assets.py) converts sheet crops to 16-color planar graphics,
-generates shared 8080 column routines and packs the fields and 14 AY register
-streams with classic ZX0. [main.asm](src/main.asm) boots via v6gel, loads six
-files and starts interrupt-driven music. After firmware boot, the loading
-bar advances once per file. Compressed rooms stay in main RAM
-for transitions without further disk reads. RAM-disk allocation:
+C handles movement and gameplay. Handwritten 8080 assembly composites
+dirty rectangles in RAM-disk back buffers, using generated routines that
+specialize sprite transparency. v6gel provides startup, interrupts,
+input, floppy I/O and sound. Start with
+[Project structure](docs/architecture.md) or [Rendering](docs/rendering.md).
 
-| Bank | Contents |
-| --- | --- |
-| 0 | Clean 32 KiB playfield |
-| 1 | Composited 32 KiB back buffer |
-| 2 | AY decoder workspace, music at `$8EE0`, skid, splash and POW frames at `$A000` |
-| 3 | Packed mask/ink pairs for all four horizontal shifts and the palette |
-
-[game.c](src/game.c) steps movement and collisions once per serviced 50 Hz
-interrupt (two pixels per step, 100 pixels per second walking). Timers and
-animation advance at 25 Hz. The IRQ saves a keyboard sample for each step.
-If rendering spans several interrupts, the main loop replays those inputs
-in order, then draws the latest state once. Rendering can reach 50 FPS. Each
-bend shows three poses and can strike each enemy once. Bumps, kicks, pickups
-and damage use timer sound effects alongside AY music.
-
-[compose.asm](src/compose.asm) compares positions and poses, stacks changed
-rectangles and restores their old backgrounds from bank 0. A conservative
-overlap check redraws affected foreground layers in bank 1. Overlapping
-old and new positions share one VRAM blit. The stack routines copy byte
-columns in row pairs: coins use 8x16, enemies 16x16 and the player 16x24,
-with preshifts of 0, 2, 4 and 6 pixels. Nonzero shifts add one byte column.
-HUD digits use 8x8. Generated
-code specializes the transparency pattern, not the pixel values: `POP B`
-reads mask and ink from bank 3 or 2. Transparent bytes are skipped, opaque bytes
-stored directly and partial bytes masked. The uncompressed sprite reference
-is used only by tests.
-
-`.\make.cmd test` runs [test.py](src/test.py) against the boot firmware and
-FDD in headless v6emul. It sends keyboard presses and releases over loopback
-IPC without patching game state. It checks the disk load, RAM banks, VRAM
-against an independent pixel-by-pixel composition,
-movement and timer cadence, all four walking shifts, bend and restoration
-pixels, jump height, braking, POW shake and recharge, kicks, splashes, score,
-player and enemy coin pickup,
-bonus timeout, crab hits, all six phases, restart, life loss and decoded AY
-streams. Screenshots include `build\bend.png`, `build\bonus.png`,
-`build\crab.png` and `build\clear.png`. Use `.\make.cmd -B test` for a full
-rebuild.
+`.\make.cmd test` boots the floppy in headless v6emul, plays all six
+phases with keyboard input and checks screen pixels and machine state.
+See [Tests](docs/testing.md) for coverage and diagnostics.
