@@ -20,10 +20,17 @@ needed to make the length even; the loader uses build-time file sizes.
 | --- | --- | --- |
 | `MUSIC.BIN` | AY stream pointers and compressed streams | RAM-disk bank 2, `$8EE0` |
 | `ACTORS.BIN` | Sprite mask/ink stream followed by the palette | Bank 3, `$8000` |
-| `FIELD.BIN` | Classic ZX0 room for phases 1–3 | Main-RAM staging buffer |
-| `BONUS.BIN` | Classic ZX0 bonus room | Main-RAM staging buffer |
-| `GOLD.BIN` | Classic ZX0 gold room | Main-RAM staging buffer |
-| `EFFECTS.BIN` | Sprite stream for the skid, splash and compressed POW poses | Bank 2, `$A000` |
+| `FIELD.BIN` | Chunked classic ZX0 room for phases 1–3 | Bank 2, after effects |
+| `BONUS.BIN` | Chunked classic ZX0 bonus room | Bank 2, after `FIELD.BIN` |
+| `GOLD.BIN` | Chunked classic ZX0 gold room | Bank 2, after `BONUS.BIN` |
+| `EFFECTS.BIN` | Sprite stream for the skid, splash and compressed POW poses | Bank 2, `$9600` |
+
+Each room file contains two independent, even-padded classic ZX0 streams,
+split at byte `$4500` of the planar data to balance compressed sizes.
+There are two reserved bytes between streams and before each file's RAM-disk destination, so the
+stack-based copy can overwrite the preceding word safely. `rooms.asm`
+records the compressed lengths and sizes the shared main-RAM buffer to
+the largest chunk.
 
 ## Planar rooms
 
@@ -36,13 +43,23 @@ at bottom-origin height `y`, the plane-0 address is
 `$80 >> (x & 7)`. `FIELD.raw`, `BONUS.raw` and `GOLD.raw` are the
 uncompressed room bytes used by the test.
 
-The room images include static platforms and HUD labels. Collision is
-defined in C, not encoded in the room bitmap: changes to ledges must be
-coordinated with `supported()` and the bend art.
+The build splits the supplied [background sheet](../refs/Pixel%20Art%20Worlds_%20Countryside,%20City,%20and%20Moonlit%20Forest.png)
+at its white dividers and saves the full-height crops as `countryside.png`,
+`city.png` and `moonlit-forest.png` in `build`. The same panels supply the
+classic, bonus and gold backdrops, respectively. For the game, the generator
+omits the sheet's ground, resamples the scenery directly to the native
+256×200 playfield and uses ordered checkerboard dithering to blend nearby
+colors from the shared 16-color palette. The fixed pattern compresses
+better than error diffusion. Only the backdrops are dithered; the existing
+HUD, floor and platform artwork are retained. The background adds no sprite
+draws and doesn't change the dirty-region copy sizes.
+
+Collision is defined in C, not encoded in the room bitmap: changes to
+ledges must be coordinated with `supported()` and the bend art.
 
 ## Sprite stream and code tables
 
-Art is quantized without dithering to 16 colors. Source RGB transparency
+Sprites are quantized without dithering to 16 colors. Source RGB transparency
 keys are handled separately from quantization; in particular, opaque
 black is not transparent. Moving art is generated at four horizontal
 preshifts (0, 2, 4, 6 pixels). Width is measured in byte columns after

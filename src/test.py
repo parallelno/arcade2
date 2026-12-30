@@ -85,7 +85,11 @@ def check(sock, stream):
 
     def jump(code=SPACE):
         key(code, True)
-        frame()
+        # A redraw can already be in flight when the key goes down.
+        for _ in range(5):
+            frame()
+            if not value("grounded"):
+                break
         key(code, False)
         assert not value("grounded"), state()
 
@@ -163,8 +167,10 @@ def check(sock, stream):
             if value("phase") == 3:
                 walk(204)
         elif value("phase") != 1:
-            walk(12)
-            walk(30)
+            # Leave room for the skid before reversing at the left screen edge.
+            walk(24)
+            wait_state("momentum", 0)
+            walk(34)
             wait_state("momentum", 0)
         jump()
         if value("phase") == 5:
@@ -265,9 +271,20 @@ def check(sock, stream):
     until("ready", 1, 1200)
     capture("start")
     flat = strip()
-    for name, addr in [("ACTORS", 0x88000), ("MUSIC", 0x78EE0), ("EFFECTS", 0x7A000)]:
+    for name, addr in [("ACTORS", 0x88000), ("MUSIC", 0x78EE0), ("EFFECTS", 0x79600)]:
         blob = (BUILD / (name + ".BIN")).read_bytes()
         assert memory(addr, len(blob)) == blob, name
+    room_addr = 0x79600 + (BUILD / "EFFECTS.BIN").stat().st_size
+    first_lengths = dict(re.findall(r"^(\w+)_FIRST_LEN = (\d+)$",
+                                    (BUILD / "rooms.asm").read_text(), re.M))
+    for name in ("FIELD", "BONUS", "GOLD"):
+        room_addr += 2  # Initial reserved word is outside the file.
+        blob = (BUILD / (name + ".BIN")).read_bytes()
+        loaded = memory(room_addr, len(blob))
+        split = int(first_lengths[name])
+        assert loaded[:split] == blob[:split], (name, "first chunk")
+        assert loaded[split + 2:] == blob[split + 2:], (name, "second chunk")
+        room_addr += len(blob)
 
     jump()
     capture("jump")

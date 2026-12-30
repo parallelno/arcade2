@@ -4,6 +4,7 @@
 .include "common/v6_macros.asm"
 .include "os/v6_fdd_macros.asm"
 .include "sound/v6_gc_consts.asm"
+.include "build/rooms.asm"
 
 FIELD_LEN .filesize "build/FIELD.BIN"
 BONUS_LEN .filesize "build/BONUS.BIN"
@@ -12,7 +13,11 @@ ACTORS_LEN .filesize "build/ACTORS.BIN"
 MUSIC_LEN .filesize "build/MUSIC.BIN"
 WORK = RAM_DISK_M_BACKBUFF | RAM_DISK_M_8F
 EFFECTS_LEN .filesize "build/EFFECTS.BIN"
-.if ACTORS_LEN > 0x8000 || MUSIC_LEN + 0x8ee0 > 0xa000 || EFFECTS_LEN > 0x6000
+; The interrupt can overwrite the word before a RAM-disk stack source.
+FIELD_SRC = EFFECTS_BASE + EFFECTS_LEN + 2
+BONUS_SRC = FIELD_SRC + FIELD_LEN + 2
+GOLD_SRC = BONUS_SRC + BONUS_LEN + 2
+.if ACTORS_LEN > 0x8000 || MUSIC_LEN + 0x8ee0 > EFFECTS_BASE || GOLD_SRC + GOLD_LEN > 0x10000
     .error "asset exceeds RAM-disk window"
 .endif
 
@@ -112,16 +117,18 @@ bar_columns:
             ret
 
 load_room:
-            lxi d, field_data
+            lxi h, field_chunks
             ora a
-            jz decode
-            lxi d, bonus_data
+            jz decode_room
+            lxi h, bonus_chunks
             dcr a
-            jz decode
-            lxi d, gold_data
-decode:
-            lxi b, SCR_BUFF0_ADDR
-            CALL_RAM_DISK_FUNC(dzx0, RAM_DISK_M_BACKBUFF2 | RAM_DISK_M_8F)
+            jz decode_room
+            lxi h, gold_chunks
+decode_room:
+            lxi d, SCR_BUFF0_ADDR
+            call decode_room_chunk
+            lxi d, SCR_BUFF0_ADDR + ROOM_SPLIT
+            call decode_room_chunk
             mvi a, RAM_DISK_S_BACKBUFF2 | WORK
             call copy_room
             mvi a, RAM_DISK_S_BACKBUFF
@@ -129,6 +136,36 @@ decode:
             lxi h, 0x8000 + ACTORS_LEN - 16
             mvi a, RAM_DISK_S3
             jmp copy_palette_request_update
+
+; HL points to a length/source pair; DE is the destination in the clean bank.
+decode_room_chunk:
+            push d
+            mov c, m
+            inx h
+            mov b, m
+            inx h
+            mov e, m
+            inx h
+            mov d, m
+            inx h
+            xthl
+            xchg
+            push d
+            lxi d, room_data
+            mvi a, RAM_DISK_S2
+            call mem_copy_from_ram_disk
+            pop b
+            lxi d, room_data
+            CALL_RAM_DISK_FUNC(dzx0, RAM_DISK_M_BACKBUFF2 | RAM_DISK_M_8F)
+            pop h
+            ret
+
+.macro ROOM_CHUNKS(source, length, first)
+            .word first, source, length - first - 2, source + first + 2
+.endmacro
+field_chunks: ROOM_CHUNKS(FIELD_SRC, FIELD_LEN, FIELD_FIRST_LEN)
+bonus_chunks: ROOM_CHUNKS(BONUS_SRC, BONUS_LEN, BONUS_FIRST_LEN)
+gold_chunks:  ROOM_CHUNKS(GOLD_SRC, GOLD_LEN, GOLD_FIRST_LEN)
 
 bump_sound:
             lxi h, bump_cue
@@ -305,12 +342,10 @@ files:
             FDD_LOAD_PARAMS(music_name, RAM_DISK_S2, _gc_song_data, MUSIC_LEN)
 actors_file:
             FDD_LOAD_PARAMS(actors_name, RAM_DISK_S3, 0x8000, ACTORS_LEN)
-            FDD_LOAD_PARAMS(field_name, RAM_DISK_OFF_CMD, field_data, FIELD_LEN)
-            FDD_LOAD_PARAMS(bonus_name, RAM_DISK_OFF_CMD, bonus_data, BONUS_LEN)
-            FDD_LOAD_PARAMS(gold_name, RAM_DISK_OFF_CMD, gold_data, GOLD_LEN)
-            FDD_LOAD_PARAMS(effects_name, RAM_DISK_S2, 0xa000, EFFECTS_LEN)
+            FDD_LOAD_PARAMS(field_name, RAM_DISK_S2, FIELD_SRC, FIELD_LEN)
+            FDD_LOAD_PARAMS(bonus_name, RAM_DISK_S2, BONUS_SRC, BONUS_LEN)
+            FDD_LOAD_PARAMS(gold_name, RAM_DISK_S2, GOLD_SRC, GOLD_LEN)
+            FDD_LOAD_PARAMS(effects_name, RAM_DISK_S2, EFFECTS_BASE, EFFECTS_LEN)
 .pack
-field_data: .storage FIELD_LEN
-bonus_data: .storage BONUS_LEN
-gold_data:  .storage GOLD_LEN
+room_data: .storage ROOM_CHUNK_LEN
 .endpack

@@ -1,6 +1,7 @@
 """Compile supplied sheet crops and an original AY loop for the Vector."""
 import struct
 import subprocess
+from itertools import combinations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -14,6 +15,7 @@ COLORS = [(0, 0, 0), (252, 252, 252), (32, 56, 236), (0, 232, 216),
           (216, 40, 0), (252, 152, 56), (252, 216, 168), (0, 148, 0),
           (168, 228, 252), (116, 116, 116), (252, 228, 160), (40, 20, 200)]
 KEYS = {(31, 7, 124), (81, 43, 186)}
+EFFECTS_BASE = 0x9600
 
 
 def sheet(name):
@@ -37,8 +39,29 @@ def pack(raw, *options):
         return target.read_bytes()
 
 
+def even_bytes(data):
+    return data + bytes(len(data) % 2)
+
+
 def save(name, data):
-    (OUT / (name + ".BIN")).write_bytes(data + bytes(len(data) % 2))
+    (OUT / (name + ".BIN")).write_bytes(even_bytes(data))
+
+
+def dither_backdrop(image):
+    # Use nearby palette pairs so their checkerboard doesn't overpower the sprites.
+    pairs = [(i, i) for i in range(len(COLORS))]
+    pairs.extend(
+        (i, j) for i, j in combinations(range(len(COLORS)), 2)
+        if sum((a - b) ** 2 for a, b in zip(COLORS[i], COLORS[j])) <= 155 ** 2
+    )
+    blends = Image.new("P", (1, 1))
+    blends.putpalette([(a + b) // 2 for i, j in pairs
+                       for a, b in zip(COLORS[i], COLORS[j])])
+    choices = image.quantize(palette=blends, dither=Image.Dither.NONE)
+    result = Image.new("RGB", image.size)
+    result.putdata([COLORS[pairs[pair][(offset + offset // image.width) & 1]]
+                    for offset, pair in enumerate(choices.tobytes())])
+    return result
 
 
 def graphics():
@@ -78,7 +101,20 @@ def graphics():
     field.paste(label("PHASE", 9), (96, 16))
     field.paste(label("LIFE", 5), (184, 16))
     field.paste(label("BUMP FROM BELOW   TOUCH TO KICK", 1), (4, 245))
-    for name, tile in [("FIELD", None), ("BONUS", (16, 320)), ("GOLD", (288, 80))]:
+    worlds = sheet("Pixel Art Worlds_ Countryside, City, and Moonlit Forest")
+    if worlds.size != (2172, 724):
+        raise ValueError(f"Unexpected background sheet size: {worlds.size}")
+    room_split = 0x4500
+    room_sizes = {}
+    for name, tile, left, right, scene in [
+        ("FIELD", None, 0, 720, "countryside"),
+        ("BONUS", (16, 320), 727, 1446, "city"),
+        ("GOLD", (288, 80), 1452, 2172, "moonlit-forest"),
+    ]:
+        panel = worlds.crop((left, 0, right, worlds.height))
+        panel.save(OUT / (scene + ".png"))
+        backdrop = dither_backdrop(
+            panel.crop((0, 0, panel.width, 598)).resize((256, 200), Image.Resampling.BOX))
         room = field.copy()
         if tile:
             x, y = tile
@@ -93,9 +129,30 @@ def graphics():
             room.paste(label("COLLECT ALL COINS", 9), (60, 245))
             room.paste(label("TIME", 3), (176, 16))
             room.paste((0, 0, 0), (208, 16, 216, 24))
+        # Fill only empty playfield pixels; keep the HUD and floor artwork intact.
+        for y in range(24, 224):
+            for x in range(256):
+                if room.getpixel((x, y)) == COLORS[0]:
+                    room.putpixel((x, y), backdrop.getpixel((x, y - 24)))
         raw = OUT / (name + ".raw")
-        raw.write_bytes(bytes(planes(indexed(room))))
-        save(name, pack(raw, "-c"))
+        data = bytes(planes(indexed(room)))
+        raw.write_bytes(data)
+        with TemporaryDirectory() as folder:
+            chunk = Path(folder) / "planes.raw"
+            chunks = []
+            for part in (data[:room_split], data[room_split:]):
+                chunk.write_bytes(part)
+                chunks.append(even_bytes(pack(chunk, "-c")))
+        # Reserve a word before each subsequent stack-copy source.
+        save(name, bytes(2).join(chunks))
+        room_sizes[name] = tuple(map(len, chunks))
+    (OUT / "rooms.asm").write_text(
+        f"EFFECTS_BASE = {EFFECTS_BASE}\n"
+        + f"ROOM_SPLIT = {room_split}\n"
+        + "".join(f"{name}_FIRST_LEN = {first}\n" for name, (first, _) in room_sizes.items())
+        + f"ROOM_CHUNK_LEN = {max(max(sizes) for sizes in room_sizes.values())}\n",
+        encoding="ascii",
+    )
 
     actors = bytearray()
     reference = bytearray()
@@ -181,7 +238,7 @@ def graphics():
                   for r, g, b in COLORS)
     save("ACTORS", actors)
     actors = bytearray()
-    base = 0xA000
+    base = EFFECTS_BASE
     group("SKID")
     skid = player.crop((136, 24, 152, 48))
     for pose in (skid, skid.transpose(Image.Transpose.FLIP_LEFT_RIGHT)):

@@ -12,10 +12,10 @@
    palette update and advances the bar after each successful file read.
    On read failure it signals an error through the border and halts.
 3. The demo starts music and hooks the keyboard scan, then enters
-   [game.c](../src/game.c). `load_room` decompresses the selected room
-   into bank 0, copies it to bank 1 and VRAM and requests the game palette.
-   Room transitions use the compressed copies already in main RAM, not
-   additional floppy I/O.
+   [game.c](../src/game.c). `load_room` stages one compressed chunk at a
+   time from bank 2 in a shared main-RAM scratch buffer, decompressing each
+   into its plane range in bank 0. It copies the clean room to bank 1 and VRAM and requests
+   the game palette. Transitions do not read the floppy again.
 
 ## RAM-disk allocation
 
@@ -28,7 +28,7 @@ another bank (or to VRAM) at the same logical addresses.
 | --- | --- | --- |
 | 0 | Clean, decompressed room | `$58000` |
 | 1 | Composited work buffer | `$68000` |
-| 2 | AY decompression workspace and music; extra sprite streams at `$A000` | AY buffers `$78000`, song `$78EE0`, effects `$7A000` |
+| 2 | AY decompression workspace and music, extra sprite streams, compressed rooms | AY buffers `$78000`, song `$78EE0`, effects `$79600`, then rooms |
 | 3 | Main sprite stream and palette | `$88000` |
 
 The last column is the emulator's memory inspection address, not the
@@ -63,7 +63,7 @@ The neutral value is 255.
 v6gel advances the AY player on interrupts. Its decoder uses a 256-byte
 ring for each of the 14 register streams in bank 2, below the loaded song
 data. Timer effects for bumps, pickups, kicks and damage play alongside
-the AY song. The graphics streams sharing bank 2 start at `$A000`, outside
+the AY song. The graphics streams sharing bank 2 start at `$9600`, outside
 the song window; the build rejects a song that grows across that boundary.
 
 For the stack rules that let the IRQ run during drawing, see

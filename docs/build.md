@@ -31,7 +31,7 @@ not include the resources the program expects to load from disk.
 
 1. The [Makefile](../Makefile) runs the local Python on
    [assets.py](../src/assets.py) when its inputs change. A grouped rule emits
-   all six `.BIN` resources, the `.raw` test data, `sprites.asm` and
+   all six `.BIN` resources, the `.raw` test data, `rooms.asm`, `sprites.asm` and
    `sprites.h`. Keep the four named source PNGs in [refs/](../refs/);
    the videos, title sheet and screenshots are not build inputs.
 2. v6asm assembles the demo and v6gel to `main.o` and `v6.o`. The former

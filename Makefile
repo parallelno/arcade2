@@ -11,24 +11,26 @@ TARGET := -target i8080-unknown-v6clang
 ENGINE := $(wildcard $(GEL)/*.asm $(GEL)/*/*.asm $(GEL)/*/*/*.asm)
 ASSETS := build/FIELD.BIN build/BONUS.BIN build/GOLD.BIN build/ACTORS.BIN build/MUSIC.BIN build/EFFECTS.BIN
 RAW := build/FIELD.raw build/BONUS.raw build/GOLD.raw build/MUSIC.raw build/ACTORS.raw
+BACKGROUNDS := build/countryside.png build/city.png build/moonlit-forest.png
 
 .DELETE_ON_ERROR:
 .PHONY: all test run
-all: build/arcade.fdd build/arcade.map
+all: build/arcade.fdd build/arcade.map $(BACKGROUNDS)
 
 build:
 	"$(PYTHON)" -c "from pathlib import Path; Path('build').mkdir(exist_ok=True)"
 
-$(ASSETS) $(RAW) build/sprites.asm build/sprites.h &: src/assets.py $(TOOLS)/zx0/salvador.exe \
+$(ASSETS) $(RAW) $(BACKGROUNDS) build/rooms.asm build/sprites.asm build/sprites.h &: src/assets.py $(TOOLS)/zx0/salvador.exe \
     refs/Playable\ Characters.png refs/Enemies\ -\ Enemies\ &\ Hazards.png \
     refs/Miscellaneous\ -\ Tilesets.png \
-    refs/Miscellaneous\ -\ Fields,\ Intermissions\ and\ HUD\ Elements.png | build
+    refs/Miscellaneous\ -\ Fields,\ Intermissions\ and\ HUD\ Elements.png \
+    refs/Pixel\ Art\ Worlds_\ Countryside,\ City,\ and\ Moonlit\ Forest.png | build
 	"$(PYTHON)" src\assets.py
 
 build/v6.o: Makefile $(ASM) $(ENGINE) | build
 	"$(ASM)" "$(GEL)/v6.asm" -I "$(GEL)" $(FLAGS) -D V6_FDD=1 -D V6_CONTROLS=1 -D V6_MUSIC=1 -D V6_INTERRUPTIONS=1 -D V6_CHARS=1 -D V6_HERO=0 -D V6_ROOMS=0 -D V6_VFX=0 -o build\v6.o
 
-build/main.o: src/main.asm src/compose.asm Makefile $(ASM) $(ENGINE) $(ASSETS) build/sprites.asm | build
+build/main.o: src/main.asm src/compose.asm Makefile $(ASM) $(ENGINE) $(ASSETS) build/rooms.asm build/sprites.asm | build
 	"$(ASM)" src\main.asm -I "$(GEL)" $(FLAGS) -o build\main.o
 
 build/game.o: src/game.c build/sprites.h Makefile $(CLANG) | build
