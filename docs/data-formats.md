@@ -22,13 +22,14 @@ needed to make the length even; the loader uses build-time file sizes.
 | `ACTORS.BIN` | Sprite mask/ink stream followed by the palette | Bank 3, `$8000` |
 | `FIELD.BIN` | Chunked classic ZX0 room for phases 1–3 | Bank 2, after effects |
 | `BONUS.BIN` | Chunked classic ZX0 bonus room | Bank 2, after `FIELD.BIN` |
-| `GOLD.BIN` | Chunked classic ZX0 gold room | Bank 2, after `BONUS.BIN` |
+| `GOLD.BIN` | Chunked classic ZX0 gold room | Bank 1, `$8002` |
 | `EFFECTS.BIN` | Sprite stream for the skid, splash and compressed POW poses | Bank 2, `$9600` |
 
-Each room file contains two independent, even-padded classic ZX0 streams,
-split at byte `$4500` of the planar data to balance compressed sizes.
-There are two reserved bytes between streams and before each file's RAM-disk destination, so the
-stack-based copy can overwrite the preceding word safely. `rooms.asm`
+Each room file contains sixteen independent, even-padded classic ZX0
+streams, each covering 2 KiB of the planar data. Smaller chunks free
+main RAM for the clipping tables. Two reserved bytes between streams and
+before each file's RAM-disk destination let the stack-based copy
+overwrite the preceding word safely. `rooms.asm`
 records the compressed lengths and sizes the shared main-RAM buffer to
 the largest chunk.
 
@@ -73,12 +74,17 @@ shifting, height in scanlines.
   **stream address, shape pointer**. `EFFECTS_START` distinguishes the two
   stream banks. A shape is a sequence of column routine addresses and
   plane transitions, ending at `finish_blit`.
+- Immediately before each column routine is a clipped-draw table with
+  `height / 2 + 1` bytes. Each byte's low two bits mark occupied rows
+  in that pair; the remaining bits store the number of packed words
+  preceding it. The final entry gives the total words in the column.
 - Stream bytes are ordered in plane/column/scanline order. Each byte with
   visible pixels contributes `keep, ink`: a set bit in `keep` preserves
   the existing pixel bit. A fully transparent byte (`keep = $FF`) has no
   stream entry. Opaque bytes (`keep = 0`) write ink directly; partial
   bytes use `(destination & keep) | ink`. `POP B` reads keep into C and
-  ink into B.
+  ink into B. Each sprite bank starts with a reserved word for the
+  clipped kernel's IRQ-safe stack seek.
 - The last 16 bytes of `ACTORS.BIN` are the palette. A palette entry
   packs red in bits 0–2, green in 3–5 and blue in 6–7. `EFFECTS.BIN`
   has no palette.

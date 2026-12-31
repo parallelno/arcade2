@@ -13,7 +13,7 @@ change belongs.
 | [Tooling](tooling.md) | Local toolchain, pinned dependencies, Devector and headless v6emul |
 | [Data formats](data-formats.md) | Floppy resources, planar images, sprite streams, generated tables and AY music |
 | [Boot, hardware and audio](runtime.md) | Firmware handoff, RAM-disk banks, IRQ/input scheduling, scroll and sound |
-| [Rendering](rendering.md) | Sprite slots, dirty rectangles, stack drawing, back buffering and HUD |
+| [Rendering](rendering.md) | Sprite slots, beam scheduling, stack drawing, HUD and back-buffer comparison |
 | [Optimization techniques](optimization.md) | CPU and memory tradeoffs, timing pitfalls and how to measure changes |
 | [Gameplay](gameplay.md) | Controls, phases, movement, collisions, enemies, POW and scoring |
 | [Tests](testing.md) | Firmware boot, keyboard playthrough, pixel oracle, timing and failure diagnostics |

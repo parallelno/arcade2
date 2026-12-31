@@ -30,7 +30,7 @@ $(ASSETS) $(RAW) $(BACKGROUNDS) build/rooms.asm build/sprites.asm build/sprites.
 build/v6.o: Makefile $(ASM) $(ENGINE) | build
 	"$(ASM)" "$(GEL)/v6.asm" -I "$(GEL)" $(FLAGS) -D V6_FDD=1 -D V6_CONTROLS=1 -D V6_MUSIC=1 -D V6_INTERRUPTIONS=1 -D V6_CHARS=1 -D V6_HERO=0 -D V6_ROOMS=0 -D V6_VFX=0 -o build\v6.o
 
-build/main.o: src/main.asm src/compose.asm Makefile $(ASM) $(ENGINE) $(ASSETS) build/rooms.asm build/sprites.asm | build
+build/main.o: src/main.asm src/beam.asm Makefile $(ASM) $(ENGINE) $(ASSETS) build/rooms.asm build/sprites.asm | build
 	"$(ASM)" src\main.asm -I "$(GEL)" $(FLAGS) -o build\main.o
 
 build/game.o: src/game.c build/sprites.h Makefile $(CLANG) | build

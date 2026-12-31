@@ -10,7 +10,8 @@ emulator test harness. The host Python code is not part of the game binary.
 | [src/assets.py](../src/assets.py) | Crops and quantizes art, generates sprite code and tables, and packs rooms and music |
 | [src/game.c](../src/game.c) | Game loop, phase rules, player and enemy movement, collision, scoring and sprite layout |
 | [src/main.asm](../src/main.asm) | Startup, file loading, input hook, room initialization, sound cues and low-level sprite and rectangle transfers |
-| [src/compose.asm](../src/compose.asm) | Dirty-region compositor; included by `main.asm`, not assembled as a separate object |
+| [src/beam.asm](../src/beam.asm) | Dirty-band planning, PIT admission, and direct VRAM restore/draw; included by `main.asm` |
+| [src/compose.asm](../src/compose.asm) | Original back-buffer compositor, not linked in the experiment |
 | [src/test.py](../src/test.py) | Host-side keyboard-driven test and independent pixel checks |
 | [Makefile](../Makefile), [make.cmd](../make.cmd) | Build graph, local Windows entry point, run and test targets |
 | [scripts/](../scripts/) | Toolchain setup and Python dependency pins |
@@ -43,7 +44,7 @@ ordering, which the test's reference renderer also uses.
 
 ```text
 PNG sheets -> asset generator -> binaries and generated pose tables
-game.c + main.asm (including compose.asm) + v6gel -> linked boot program
+game.c + main.asm (including beam.asm) + v6gel -> linked boot program
 boot program + six resources -> FDD -> Vector 06C or emulator
 IRQ input -> game update -> sprite slots -> work bank -> VRAM
 ```

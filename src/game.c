@@ -4,7 +4,7 @@ typedef unsigned short u16;
 
 extern volatile u8 v6_action_code, game_updates_required, v6_scr_offset_y;
 volatile u8 input_history[256];
-extern void compose(void), draw_actor(u16), blit(u16), load_room(u8);
+extern void compose(void), draw_actor(u16), beam_hud(void), load_room(u8);
 extern void bump_sound(void), coin_sound(void), kick_sound(void), hurt_sound(void);
 enum { RIGHT = 1, LEFT = 2, JUMP = 4 | 16 | 32 };
 enum { BEND, BLOCK, FIRST, COINS = FIRST + 3, HERO = COINS + 8, KICK, EFFECT, MESSAGE,
@@ -104,9 +104,6 @@ static void digit(u8 column, u8 n) {
     u16 address = ((u16)(128 + column) << 8) | 232;
     sprite_index = DIGITS + n;
     draw_actor(address);
-    columns = 1;
-    rows = 8;
-    blit(address);
 }
 
 static u8 crab(u8 i) {
@@ -150,6 +147,7 @@ static void render(void) {
     }
     compose();
     if (dirty) {
+        beam_hud();
         for (i = 0; i < 6; ++i) digit(3 + i, score[i]);
         digit(18, phase);
         if (phase == BONUS) {
@@ -423,7 +421,7 @@ static void finish_phase(void) {
     phase_done = 1;
     u8 down = v6_action_code;
     v6_scr_offset_y = 255;
-    while (phase == FINAL || (u8)(clock - start) < 100) {
+    while (phase == FINAL || (u8)(game_updates_required - start) < 100) {
         if (clock == game_updates_required) continue;
         u8 keys = input_history[clock++];
         if ((keys & ~down) & (phase == FINAL ? JUMP : 255)) return;

@@ -104,7 +104,8 @@ def graphics():
     worlds = sheet("Pixel Art Worlds_ Countryside, City, and Moonlit Forest")
     if worlds.size != (2172, 724):
         raise ValueError(f"Unexpected background sheet size: {worlds.size}")
-    room_split = 0x4500
+    room_chunk_size = 0x800
+    room_splits = tuple(range(room_chunk_size, 0x8000, room_chunk_size))
     room_sizes = {}
     for name, tile, left, right, scene in [
         ("FIELD", None, 0, 720, "countryside"),
@@ -140,21 +141,26 @@ def graphics():
         with TemporaryDirectory() as folder:
             chunk = Path(folder) / "planes.raw"
             chunks = []
-            for part in (data[:room_split], data[room_split:]):
-                chunk.write_bytes(part)
+            for start, end in zip((0, *room_splits), (*room_splits, len(data))):
+                chunk.write_bytes(data[start:end])
                 chunks.append(even_bytes(pack(chunk, "-c")))
         # Reserve a word before each subsequent stack-copy source.
         save(name, bytes(2).join(chunks))
         room_sizes[name] = tuple(map(len, chunks))
     (OUT / "rooms.asm").write_text(
         f"EFFECTS_BASE = {EFFECTS_BASE}\n"
-        + f"ROOM_SPLIT = {room_split}\n"
-        + "".join(f"{name}_FIRST_LEN = {first}\n" for name, (first, _) in room_sizes.items())
+        + f"ROOM_CHUNK_STEP = 0x{room_chunk_size:x}\n"
+        + "".join(f"{name}_CHUNK_{i} = {size}\n"
+                  for name, sizes in room_sizes.items() for i, size in enumerate(sizes, 1))
+        + "".join(f".macro {name}_CHUNKS(source)\n"
+                  + "".join(f"    .word {name}_CHUNK_{i}, source + {sum(sizes[:i - 1]) + 2 * (i - 1)}\n"
+                            for i in range(1, len(sizes) + 1)) + ".endmacro\n"
+                  for name, sizes in room_sizes.items())
         + f"ROOM_CHUNK_LEN = {max(max(sizes) for sizes in room_sizes.values())}\n",
         encoding="ascii",
     )
 
-    actors = bytearray()
+    actors = bytearray(2)
     reference = bytearray()
     frames = []
     columns = {}
@@ -237,7 +243,7 @@ def graphics():
     actors.extend(round(r / 255 * 7) | round(g / 255 * 7) << 3 | round(b / 255 * 3) << 6
                   for r, g, b in COLORS)
     save("ACTORS", actors)
-    actors = bytearray()
+    actors = bytearray(2)
     base = EFFECTS_BASE
     group("SKID")
     skid = player.crop((136, 24, 152, 48))
@@ -262,6 +268,27 @@ def emit_blitters(frames, shapes, columns, effects_start):
     code = [f"EFFECTS_START = {effects_start}", "sprite_sizes:"]
     for _, _, width, height in frames:
         code.append(f"    .byte {height}, {width}")
+    code.append("sprite_costs:")
+    patterns = {name: pattern for pattern, name in shapes.items()}
+    masks = {name: mask for mask, name in columns.items()}
+    for _, shape, width, height in frames:
+        area = width * height
+        draw_cycles = 512
+        for column in patterns[shape]:
+            active = masks[column].rstrip(b"\xff")
+            draw_cycles += 4 * (132 + sum(4 if m == 255 else 32 if m == 0 else 52
+                                         for m in active))
+        code.append(f"    .byte {(950 + 125 * (area + 2 * width) + 230 * width + 511) // 512}, "
+                    f"{(draw_cycles + 511) // 512}")
+    code.append("clip_row_cost:")
+    # Use a single-column bound in eighths of a timer unit (64 cycles).
+    code.append("    .byte " + ", ".join(str((640 + 80 * n + 63) // 64)
+                                       for n in range(25)))
+    code.append("slice_restore_cost:")
+    for width in (1, 2, 3):
+        code.append("    .byte " + ", ".join(str((950 + 125 * n * width
+                                                 + 230 * width + 511) // 512)
+                                           for n in (2, 4, 6, 8)))
     code.append("sprite_table:")
     for address, shape, _, _ in frames:
         code.append(f"    .word {address}, {shape}")
@@ -274,6 +301,14 @@ def emit_blitters(frames, shapes, columns, effects_start):
                      "    mov h, a", "    jmp dispatch"])
     tails = {}
     for mask, name in columns.items():
+        # Each pair stores its packed-word prefix and two occupancy bits.
+        words = 0
+        prefix = []
+        for row in range(0, len(mask) + 1, 2):
+            pair = mask[row:row + 2]
+            prefix.append(4 * words + sum((m != 255) << i for i, m in enumerate(pair)))
+            words += sum(m != 255 for m in pair)
+        code.append("    .byte " + ", ".join(map(str, prefix)))
         code.append(name + ":")
         active = mask.rstrip(b"\xff")
         first = len(active) - len(active.lstrip(b"\xff"))
@@ -300,6 +335,16 @@ def emit_blitters(frames, shapes, columns, effects_start):
             if active:
                 code.extend(["    mov a, l", f"    sui {len(active)}", "    mov l, a"])
             code.extend(["    inr h", "    jmp dispatch"])
+    code.append("clip_pairs: .word " + ", ".join(
+        ["clip_pairs_done", *(f"clip_pair_{n}" for n in range(1, 12))]))
+    for n in range(11, 0, -1):
+        code.extend([f"clip_pair_{n}:", "    ldax d", "    rrc", f"    jnc clip_second_{n}",
+                     "    ei", "    pop b", "    mov a, m", "    ana c", "    ora b", "    mov m, a",
+                     f"clip_second_{n}:", "    inr l", "    ldax d", "    ani 2",
+                     f"    jz clip_pair_end_{n}", "    ei", "    pop b", "    mov a, m",
+                     "    ana c", "    ora b", "    mov m, a", f"clip_pair_end_{n}:",
+                     "    inr l", "    inx d"])
+    code.append("    jmp clip_pairs_done")
     (OUT / "sprites.asm").write_text("\n".join(code) + "\n", encoding="ascii")
 
 

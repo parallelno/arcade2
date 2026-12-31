@@ -8,9 +8,9 @@ same CPU handles gameplay, composition, transfers and interrupt work.
 
 | Technique | Work avoided | Tradeoff |
 | --- | --- | --- |
-| Persistent back buffer and dirty rectangles | Full-screen composition and copies in the gameplay loop | Requires correct restoration and redraw order when layers overlap |
-| Rectangle unions and variable-size transfers | Repeated blits for overlapping old/new bounds; unused rows and byte columns | A union can copy pixels outside both footprints, and its height must be even |
-| Assembly compositor | Register spills and stack-relative bookkeeping that the 8080 compiler emitted in the hot C path | Fixed slot layout and shared globals couple it to the C renderer |
+| Beam-scheduled dirty bands | Back-buffer-to-VRAM transfers in the gameplay loop | Planning and beam waits cost time; dense bands may take multiple smaller windows |
+| Variable-size restores | Unused rows and byte columns | The stack copy requires an even row count |
+| Assembly planner and dispatch | Register spills and stack-relative bookkeeping in the hot path | Fixed slot layout and shared globals couple it to the renderer |
 | Stack reads and unrolled row pairs | Byte-at-a-time source address maintenance and a branch for every copied pair | Requires IRQ repair and temporarily repurposes SP |
 | Generated column routines | Checking transparency and applying masks to every byte at runtime | Extra code in main RAM; dispatch and shared-tail jumps still cost cycles |
 | Shared shapes, columns and suffixes | Repeated column code across poses, shifts or planes | Tail sharing is safe only after the initial stack read, with a compatible row reset |

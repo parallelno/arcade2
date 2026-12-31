@@ -29,7 +29,7 @@ sections in the renderer.
 | Area | Checks |
 | --- | --- |
 | Boot and storage | Real firmware loads the linked program at `$0100`; loading bar shows all six increments; loaded actor, effects and music bytes match their files |
-| Rendering | Clean room unchanged; VRAM matches bank 1; sprite positions and poses committed; independent pixel composition of selected frames; ledge strip changes and restores |
+| Rendering | Clean room unchanged; sprite positions and poses committed; independent pixel composition against VRAM in selected frames; ledge strip changes and restores |
 | Timing and controls | Movement versus IRQ clock, 50/25 Hz cadence, all four player shifts, jump height, braking and key or timed phase changes |
 | Game rules | Platform hits, POW vertical offset and reactivation, kicked enemy splash, player and enemy coin collection, bonus timeout, two-hit crabs, all six phases, loss and restart |
 | Audio | Samples from all 14 decoded AY register rings match `MUSIC.raw` |
@@ -41,11 +41,31 @@ reads the committed slot addresses and pose IDs, verifies them against
 the requested slots, and paints each nontransparent pixel from
 `ACTORS.raw` in layer order. It then compares the gameplay area of
 each screen column to VRAM, excluding the top 24 scanlines from this
-reference comparison because the HUD is drawn separately. The full
-VRAM-to-work-bank comparison includes the HUD. This tests dirty
-composition and stack blits independently of the target masks and code,
+reference comparison because the HUD is drawn separately. This tests
+direct composition independently of the target masks and code,
 but does not validate sprite selection everywhere or independently
 recreate the source art.
+
+## Renderer experiment
+
+After building, use the local Python environment:
+
+```powershell
+.\.venv\env\Scripts\python.exe src\test.py --bench-render
+.\.venv\env\Scripts\python.exe src\test.py --check-beam walk
+.\.venv\env\Scripts\python.exe src\test.py --check-beam bend
+.\.venv\env\Scripts\python.exe src\test.py --check-beam dense
+```
+
+The benchmark samples 20 render-start intervals while walking right in
+phase 1. With `--build build\baseline`, it can use a separately saved
+back-buffer build. The raster checks stop at transaction entry and
+return, compare elapsed cycles with the assigned budget, and check
+that the emulator never visited any row in the transaction window.
+The `dense` route waits until enemies crowd the lower platform and
+checks the narrower transactions. Each route then verifies the
+composited pixels. These checks do not cover timed HUD drawing, room
+loads or POW scroll. See [Rendering](rendering.md) for the comparison.
 
 ## Reading failures
 
@@ -53,9 +73,9 @@ recreate the source art.
   boot ROM path and freshly built floppy.
 - A missing symbol or mismatched asset: rebuild the map and disk together;
   check the grouped asset rule before changing assertions.
-- `incomplete blit`: compare the work bank with VRAM. If they match but
-  the pixel oracle fails, check pose selection, layer order, restoration
-  and sprite stream/table consistency.
+- `deferred bands`: the committed slots differ from the requested ones.
+  Check the overload count and band budgets. For pixel differences with
+  matching slots, check layer order, restoration and the sprite streams.
 - A gameplay timeout: inspect the assertion's phase, player and enemy
   state. If movement or inertia changed, verify the route still makes the
   intended jumps before increasing a wait limit.

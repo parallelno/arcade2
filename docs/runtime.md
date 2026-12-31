@@ -13,8 +13,8 @@
    On read failure it signals an error through the border and halts.
 3. The demo starts music and hooks the keyboard scan, then enters
    [game.c](../src/game.c). `load_room` stages one compressed chunk at a
-   time from bank 2 in a shared main-RAM scratch buffer, decompressing each
-   into its plane range in bank 0. It copies the clean room to bank 1 and VRAM and requests
+   time from bank 1 or 2 in a shared main-RAM scratch buffer, decompressing each
+   into its plane range in bank 0. It copies the clean room to VRAM and requests
    the game palette. Transitions do not read the floppy again.
 
 ## RAM-disk allocation
@@ -27,8 +27,8 @@ another bank (or to VRAM) at the same logical addresses.
 | Bank | Contents | v6emul test memory address |
 | --- | --- | --- |
 | 0 | Clean, decompressed room | `$58000` |
-| 1 | Composited work buffer | `$68000` |
-| 2 | AY decompression workspace and music, extra sprite streams, compressed rooms | AY buffers `$78000`, song `$78EE0`, effects `$79600`, then rooms |
+| 1 | Compressed gold room, no work buffer | `$68002` |
+| 2 | AY decompression workspace and music, extra sprite streams, compressed classic/bonus rooms | AY buffers `$78000`, song `$78EE0`, effects `$79600`, then rooms |
 | 3 | Main sprite stream and palette | `$88000` |
 
 The last column is the emulator's memory inspection address, not the

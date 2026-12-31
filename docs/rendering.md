@@ -2,10 +2,9 @@
 
 [Documentation index](README.md)
 
-Pipe Relay uses a persistent RAM-disk back buffer and dirty rectangles.
-It does not swap completed full-screen buffers every frame. After loading
-a room, bank 0 stays clean, bank 1 accumulates the composited image, and
-only the affected rectangles are transferred from bank 1 to VRAM.
+On `experiment/beam-raced-renderer`, Pipe Relay writes gameplay sprites
+directly to VRAM. Bank 0 keeps a clean copy of the room for restoration.
+The base branch retains the original dirty-rectangle back buffer.
 
 ## Sprite slots and compositing
 
@@ -17,30 +16,56 @@ and coins, then the player, score effect and message. The slot originally
 reserved for a kicked sprite remains in the layout; kicked enemies and
 their splashes now use their respective enemy slots.
 
-[compose.asm](../src/compose.asm) runs three passes:
+The experiment follows the band and timer admission idea in v6gel's
+`11_sprite_frame_onscr2` sample. [beam.asm](../src/beam.asm) divides the
+screen into independent 32-scanline bands. A sprite crossing a boundary
+is restored and redrawn in slices; it no longer merges those bands.
+Each transaction restores old footprints from bank 0, then draws new or
+overlapping sprites in layer order. Horizontal damage bounds keep
+unrelated stationary sprites out of the transaction. A restored
+footprint is rounded out to even rows before clipping for the stack copy.
 
-1. **Compare and restore.** A change in address, visibility or pose queues
-   the slot on the normal stack. If it previously existed, restore its
-   old footprint from bank 0 into bank 1. Build conservative X and Y
-   damage masks from the affected 32-pixel bands.
-2. **Draw in layer order.** Draw changed visible sprites and any
-   stationary sprite whose bands might overlap damage. A draw expands
-   those masks so later, higher layers are restored over it. The masks
-   combine damage across sprites, so they can trigger harmless extra
-   redraws; they are not exact per-sprite intersection tests.
-3. **Present.** Pop the changed rectangles, commit new addresses and
-   blit either an old/new union (if the ranges overlap on both axes) or
-   the separate footprints. Hidden or newly visible sprites have only
-   one footprint. The union height is rounded up to an even scanline count.
+The scheduler polls PIT channel 2, synchronized by the video IRQ,
+and leaves channels 0 and 1 available for sound effects. It budgets
+setup, sprite work and IRQ time against each band's raster window.
+If a band is too expensive, the planner tries 8-row slices, then 4-row
+slices. If even a 4-row slice is over budget, it rejects the entire
+update before writing to VRAM and increments `beam_overloads`. The
+compositor commits its sprite slots only after all transactions finish.
+This preserves per-band safety, not whole-screen atomic presentation:
+different bands may display the new state on different refreshes.
 
-HUD digits are outside this pass. The C HUD code caches displayed values
-and draws only changed digits at scanline 232. The frame is observable as
-complete when `ready` is set, after composition and HUD transfers.
+HUD digits use a separate timed window. Room loads still copy the full
+clean room to VRAM outside the gameplay scheduler.
+
+The reference sample's asset generation completed, but its standalone
+ROM build stopped at the unresolved `../../engine/common/v6_consts.asm`
+include. The timings below compare the two Pipe Relay builds, not the
+standalone sample.
+
+## Phase-one comparison
+
+The builds booted their real floppy in v6emul. The walker held Right
+after the opening capture; the benchmark took 20 consecutive render-start
+intervals at 3 MHz, including game logic and beam waits.
+
+| Renderer | Average | Range | Starts per second |
+| --- | ---: | ---: | ---: |
+| Original back buffer | 30.54 ms | 10.67–55.29 ms | 32.75 |
+| Direct VRAM, merged bands | 92.55 ms | 48.65–102.60 ms | 10.81 |
+| Direct VRAM, clipped bands | 50.57 ms | 20.52–69.83 ms | 19.77 |
+
+Run `src\test.py --bench-render` with the local Python interpreter; pass
+`--build <directory>` for a saved original build with its floppy, map,
+ROM, and raw phase-one assets. The [raster tests](testing.md) verify
+selected walking, bend, and crowded-enemy transactions in v6emul,
+including 8- and 4-row fallback. They do not establish tear-free
+operation for every game state or on physical hardware.
 
 ## Two stack-based paths
 
-In [main.asm](../src/main.asm), `copy_rect` backs both `restore` and
-`blit`; only their mapping commands differ. It redirects SP to the source
+In [main.asm](../src/main.asm), `copy_rect` copies from the clean room
+straight to VRAM. It redirects SP to the source
 column and uses `POP B` and consecutive byte stores to copy row pairs.
 The selected entry into the unrolled tail copies up to 48 scanlines.
 `HL` advances byte columns, with a stride correction at the end of each
@@ -54,6 +79,11 @@ store opaque ink directly, and read/modify/write partial bytes. **The
 graphics bytes are data, not immediates baked into instructions.** The
 stream format is described in [Data formats](data-formats.md).
 
+For a partial draw, the compositor instead uses the generated row-pair
+prefix table to seek directly into the existing packed column stream.
+The clipped kernel handles odd first and last rows and reuses unrolled
+row-pair writes between them. No extra sprite copies are stored in RAM disk.
+
 ## Interrupt safety
 
 These routines run only on the main thread. They save the normal stack
@@ -62,6 +92,8 @@ is reading data, v6gel's IRQ repair restores the word overwritten by the
 interrupt's return address using BC, so only `POP B` advances the data
 stack and BC must keep the last word. Mapping and initial SP setup happen
 with interrupts disabled; `EI` before the first read lets the first
-`POP B` complete before an IRQ can run. `finish_blit` restores the normal
-SP and mapping before returning. Do not insert calls using the mapped
-stack or clobber BC between reads.
+`POP B` complete before an IRQ can run. After repositioning SP within a
+clipped sprite, the kernel reads the preceding word to seed BC even when
+the slice is fully transparent. `finish_blit` restores the normal SP and
+mapping before returning. Do not insert calls using the mapped stack or
+clobber BC between reads.
